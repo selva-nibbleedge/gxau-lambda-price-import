@@ -47,9 +47,11 @@ const processMetrics = async (records, doc, uploadedFile, strapi) => {
       populate: {
         fundOverview: {
           populate: {
-            fundInfo: { populate: "*" },
-            fundNav: { populate: "*" },
-            fundDistribution: { populate: "*" },
+            fundInfo: { populate: { otherInfoList: { populate: "*" } } },
+            fundNav: { populate: { otherInfoList: { populate: "*" } } },
+            fundDistribution: {
+              populate: { otherInfoList: { populate: "*" } },
+            },
             otherInfoList: {
               populate: { infoList: { populate: "*" } },
             },
