@@ -154,21 +154,37 @@ class ComponentManager {
     try {
       if (existingId) {
         // Update existing component
-        const setClause = columns
-          .map((col, idx) => `${col} = $${idx + 2}`)
-          .join(", ");
-        const query = `UPDATE ${tableName} SET ${setClause}, updated_at = NOW() WHERE id = $1 RETURNING id`;
-        const result = await this.client.query(query, [existingId, ...values]);
-        return result.rows[0].id;
+        if (columns.length === 0) {
+          // No data to update, component already exists
+          return existingId;
+        } else {
+          const setClause = columns
+            .map((col, idx) => `${col} = $${idx + 2}`)
+            .join(", ");
+          const query = `UPDATE ${tableName} SET ${setClause} WHERE id = $1 RETURNING id`;
+          const result = await this.client.query(query, [
+            existingId,
+            ...values,
+          ]);
+          return result.rows[0].id;
+        }
       } else {
-        // Create new component (component tables don't have document_id)
-        const placeholders = columns.map((_, idx) => `$${idx + 1}`).join(", ");
-        const query = `INSERT INTO ${tableName} (${columns.join(
-          ", "
-        )}, created_at, updated_at) 
-                       VALUES (${placeholders}, NOW(), NOW()) RETURNING id`;
-        const result = await this.client.query(query, values);
-        return result.rows[0].id;
+        // Create new component (component tables don't have timestamps or document_id)
+        if (columns.length === 0) {
+          // No data columns, create minimal component record
+          const query = `INSERT INTO ${tableName} DEFAULT VALUES RETURNING id`;
+          const result = await this.client.query(query);
+          return result.rows[0].id;
+        } else {
+          const placeholders = columns
+            .map((_, idx) => `$${idx + 1}`)
+            .join(", ");
+          const query = `INSERT INTO ${tableName} (${columns.join(
+            ", "
+          )}) VALUES (${placeholders}) RETURNING id`;
+          const result = await this.client.query(query, values);
+          return result.rows[0].id;
+        }
       }
     } catch (error) {
       console.error(`Error upserting component ${componentType}:`, error);
@@ -439,13 +455,26 @@ const createMockStrapi = (client) => {
           query += " LIMIT 1";
 
           try {
+            console.log(
+              `Executing findFirst query on ${tableName}:`,
+              query,
+              params
+            );
             const result = await client.query(query, params);
-            if (result.rows.length === 0) return null;
+            if (result.rows.length === 0) {
+              console.log(`No records found in ${tableName}`);
+              return null;
+            }
 
             const record = result.rows[0];
+            console.log(`Found record in ${tableName} with ID: ${record.id}`);
 
             // Handle component population if requested
             if (options.populate) {
+              console.log(
+                `Starting component population for ${tableName} with populate:`,
+                JSON.stringify(options.populate, null, 2)
+              );
               await populateComponents(
                 record,
                 tableName,
@@ -453,6 +482,7 @@ const createMockStrapi = (client) => {
                 client,
                 componentManager
               );
+              console.log(`Completed component population for ${tableName}`);
             }
 
             return { ...record, documentId: record.document_id };
@@ -590,8 +620,27 @@ const createMockStrapi = (client) => {
                 .map((col, idx) => `${col} = $${idx + 2}`)
                 .join(", ");
 
+              // For products, also update published_at when updating updated_at (if column exists)
+              let timestampClause = "updated_at = NOW()";
+              // Check if published_at column exists before updating it
+              try {
+                const columnCheck = await client.query(
+                  `SELECT column_name FROM information_schema.columns 
+                   WHERE table_name = $1 AND column_name = 'published_at'`,
+                  [tableName]
+                );
+                if (columnCheck.rows.length > 0) {
+                  timestampClause = "updated_at = NOW(), published_at = NOW()";
+                }
+              } catch (columnError) {
+                console.warn(
+                  `Could not check for published_at column in ${tableName}:`,
+                  columnError
+                );
+              }
+
               await client.query(
-                `UPDATE ${tableName} SET ${setClause}, updated_at = NOW() WHERE id = $1`,
+                `UPDATE ${tableName} SET ${setClause}, ${timestampClause} WHERE id = $1`,
                 [recordId, ...values]
               );
             }
@@ -682,9 +731,14 @@ async function populateComponents(
   componentManager
 ) {
   const linkTable = `${tableName}_cmps`;
+  console.log(
+    `Populating components for table: ${tableName}, linkTable: ${linkTable}`
+  );
 
   for (const [field, populateConfig] of Object.entries(populate)) {
     try {
+      console.log(`Populating field: ${field} for record ID: ${record.id}`);
+
       // Get all linked components for this field, ordered by their position
       const linkResult = await client.query(
         `SELECT cmp_id, component_type, "order" FROM ${linkTable} 
@@ -692,11 +746,19 @@ async function populateComponents(
         [record.id, field]
       );
 
+      console.log(
+        `Found ${linkResult.rows.length} linked components for field: ${field}`
+      );
+
       if (linkResult.rows.length > 0) {
         const components = [];
 
         // Process each linked component
         for (const link of linkResult.rows) {
+          console.log(
+            `Processing component: ${link.component_type}, cmp_id: ${link.cmp_id}`
+          );
+
           const componentTableName = componentManager.getComponentTableName(
             link.component_type
           );
@@ -707,6 +769,9 @@ async function populateComponents(
             componentResult = await client.query(
               `SELECT * FROM ${componentTableName} WHERE id = $1`,
               [link.cmp_id]
+            );
+            console.log(
+              `Component query result for ${componentTableName}: ${componentResult.rows.length} rows`
             );
           } catch (tableError) {
             console.warn(
@@ -723,9 +788,12 @@ async function populateComponents(
 
             // Recursively populate nested components if requested
             if (typeof populateConfig === "object" && populateConfig.populate) {
+              console.log(
+                `Recursively populating nested components for ${link.component_type}`
+              );
               await populateComponents(
                 component,
-                componentTableName,
+                componentTableName, // Use component table name for nested lookups
                 populateConfig.populate,
                 client,
                 componentManager
@@ -739,9 +807,15 @@ async function populateComponents(
         // Set the populated field based on whether it's a single or repeatable component
         if (components.length === 1 && !isRepeatableField(field)) {
           record[field] = components[0];
+          console.log(`Set single component for field: ${field}`);
         } else {
           record[field] = components;
+          console.log(
+            `Set array of ${components.length} components for field: ${field}`
+          );
         }
+      } else {
+        console.log(`No linked components found for field: ${field}`);
       }
     } catch (error) {
       console.error(`Error populating component field ${field}:`, error);
@@ -860,7 +934,10 @@ const uploadFileToMedia = async (fileBuffer, fileName, mimeType) => {
     };
 
     await mediaS3Client.upload(uploadParams).promise();
-    const url = `${process.env.AWS_S3_BASE_URL}/${fileName}`;
+    const url = `${
+      process.env.AWS_S3_BASE_URL ||
+      "https://gx-dev-4xdg1uun.s3.ap-southeast-2.amazonaws.com"
+    }/${fileName}`;
     console.log(`File uploaded successfully: ${url}`);
     return url;
   } catch (error) {
@@ -1160,7 +1237,6 @@ const processFund = async (records, doc, strapi) => {
   try {
     for (const record of records) {
       if (!record.fundid) continue;
-
       const product = await strapi.documents("api::product.product").findFirst({
         filters: { ticker: { $eqi: record.fundid } },
       });
@@ -1176,8 +1252,8 @@ const processFund = async (records, doc, strapi) => {
 
       // Check if timeseries record already exists
       const existingTimeseries = await strapi.client.query(
-        `SELECT pdt.* FROM product_daily_timeseries pdt
-         JOIN product_daily_timeseries_product_lnk pdtpl ON pdt.id = pdtpl.product_daily_timeseries_id
+        `SELECT pdt.* FROM product_daily_timeserieses pdt
+        JOIN product_daily_timeserieses_product_lnk pdtpl ON pdt.id = pdtpl.product_daily_timeseries_id
          WHERE pdtpl.product_id = $1 AND pdt.valuation_date = $2`,
         [product.id, parseAsDate(record.valuationdate)]
       );
@@ -1192,7 +1268,7 @@ const processFund = async (records, doc, strapi) => {
           .join(", ");
 
         await strapi.client.query(
-          `UPDATE product_daily_timeseries SET ${setClause}, updated_at = NOW() WHERE id = $1`,
+          `UPDATE product_daily_timeserieses SET ${setClause}, updated_at = NOW() WHERE id = $1`,
           [timeseriesId, ...values]
         );
       } else {
@@ -1203,7 +1279,7 @@ const processFund = async (records, doc, strapi) => {
         const placeholders = columns.map((_, idx) => `$${idx + 2}`).join(", ");
 
         const insertResult = await strapi.client.query(
-          `INSERT INTO product_daily_timeseries (document_id, ${columns.join(
+          `INSERT INTO product_daily_timeserieses (document_id, ${columns.join(
             ", "
           )}, created_at, updated_at) 
            VALUES ($1, ${placeholders}, NOW(), NOW()) RETURNING id`,
@@ -1214,7 +1290,7 @@ const processFund = async (records, doc, strapi) => {
 
         // Create linking record
         await strapi.client.query(
-          `INSERT INTO product_daily_timeseries_product_lnk (product_daily_timeseries_id, product_id) VALUES ($1, $2)`,
+          `INSERT INTO product_daily_timeserieses_product_lnk (product_daily_timeseries_id, product_id) VALUES ($1, $2)`,
           [timeseriesId, product.id]
         );
       }
@@ -1746,6 +1822,12 @@ const processPcf = async (records, doc, uploadedFile, strapi) => {
       `;
 
       await strapi.db.connection.raw(query);
+
+      // Add note about bulk upsert completion
+      await strapi.documents("api::daily-import.daily-import").update({
+        documentId: doc.documentId,
+        data: { notes: `Bulk upsert of ${records.length} records completed` },
+      });
     } else {
       // Handle crypto coin entitlements for EBTC/EETH
       if (ticker.toLowerCase() === "ebtc" || ticker.toLowerCase() === "eeth") {
@@ -1980,7 +2062,6 @@ exports.handler = async (event) => {
     }
   }
 };
-
 /**
  * Processes all S3 folder types sequentially
  */
