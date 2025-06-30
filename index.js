@@ -455,11 +455,6 @@ const createMockStrapi = (client) => {
           query += " LIMIT 1";
 
           try {
-            console.log(
-              `Executing findFirst query on ${tableName}:`,
-              query,
-              params
-            );
             const result = await client.query(query, params);
             if (result.rows.length === 0) {
               console.log(`No records found in ${tableName}`);
@@ -467,14 +462,9 @@ const createMockStrapi = (client) => {
             }
 
             const record = result.rows[0];
-            console.log(`Found record in ${tableName} with ID: ${record.id}`);
 
             // Handle component population if requested
             if (options.populate) {
-              console.log(
-                `Starting component population for ${tableName} with populate:`,
-                JSON.stringify(options.populate, null, 2)
-              );
               await populateComponents(
                 record,
                 tableName,
@@ -482,7 +472,6 @@ const createMockStrapi = (client) => {
                 client,
                 componentManager
               );
-              console.log(`Completed component population for ${tableName}`);
             }
 
             return { ...record, documentId: record.document_id };
@@ -731,23 +720,44 @@ async function populateComponents(
   componentManager
 ) {
   const linkTable = `${tableName}_cmps`;
-  console.log(
-    `Populating components for table: ${tableName}, linkTable: ${linkTable}`
-  );
 
   for (const [field, populateConfig] of Object.entries(populate)) {
     try {
-      console.log(`Populating field: ${field} for record ID: ${record.id}`);
+      // Special handling for components_component_files table
+      if (tableName === "components_component_files") {
+        // For components_component_files, use files_related_mph table for relations
+        const fileRelationResult = await client.query(
+          `SELECT f.*, frm.field FROM files f
+           JOIN files_related_mph frm ON f.id = frm.file_id
+           WHERE frm.related_id = $1 AND frm.related_type = 'component.file' AND frm.field = $2`,
+          [record.id, field]
+        );
 
-      // Get all linked components for this field, ordered by their position
+        if (fileRelationResult.rows.length > 0) {
+          const files = fileRelationResult.rows.map((row) => {
+            const { field: relationField, ...fileData } = row;
+            return fileData;
+          });
+
+          // Set the populated field based on whether it's a single or repeatable field
+          if (files.length === 1 && !isRepeatableField(field)) {
+            record[field] = files[0];
+          } else {
+            record[field] = files;
+          }
+        } else {
+          console.log(
+            `No file relations found for field: ${field} in components_component_files`
+          );
+        }
+        continue; // Skip the normal _cmps processing for this table
+      }
+
+      // Normal _cmps table processing for all other tables
       const linkResult = await client.query(
         `SELECT cmp_id, component_type, "order" FROM ${linkTable} 
          WHERE entity_id = $1 AND field = $2 ORDER BY "order"`,
         [record.id, field]
-      );
-
-      console.log(
-        `Found ${linkResult.rows.length} linked components for field: ${field}`
       );
 
       if (linkResult.rows.length > 0) {
@@ -755,10 +765,6 @@ async function populateComponents(
 
         // Process each linked component
         for (const link of linkResult.rows) {
-          console.log(
-            `Processing component: ${link.component_type}, cmp_id: ${link.cmp_id}`
-          );
-
           const componentTableName = componentManager.getComponentTableName(
             link.component_type
           );
@@ -769,9 +775,6 @@ async function populateComponents(
             componentResult = await client.query(
               `SELECT * FROM ${componentTableName} WHERE id = $1`,
               [link.cmp_id]
-            );
-            console.log(
-              `Component query result for ${componentTableName}: ${componentResult.rows.length} rows`
             );
           } catch (tableError) {
             console.warn(
@@ -788,9 +791,6 @@ async function populateComponents(
 
             // Recursively populate nested components if requested
             if (typeof populateConfig === "object" && populateConfig.populate) {
-              console.log(
-                `Recursively populating nested components for ${link.component_type}`
-              );
               await populateComponents(
                 component,
                 componentTableName, // Use component table name for nested lookups
@@ -807,12 +807,8 @@ async function populateComponents(
         // Set the populated field based on whether it's a single or repeatable component
         if (components.length === 1 && !isRepeatableField(field)) {
           record[field] = components[0];
-          console.log(`Set single component for field: ${field}`);
         } else {
           record[field] = components;
-          console.log(
-            `Set array of ${components.length} components for field: ${field}`
-          );
         }
       } else {
         console.log(`No linked components found for field: ${field}`);
@@ -1435,6 +1431,9 @@ const processLeverage = async (records, doc, strapi) => {
         populate: {
           fundOverview: {
             populate: {
+              fundInfo: { populate: "*" },
+              fundNav: { populate: "*" },
+              fundDistribution: { populate: "*" },
               otherInfoList: {
                 populate: { infoList: { populate: "*" } },
               },
@@ -1671,6 +1670,9 @@ const processPcf = async (records, doc, uploadedFile, strapi) => {
             populate: {
               fundOverview: {
                 populate: {
+                  fundInfo: { populate: "*" },
+                  fundNav: { populate: "*" },
+                  fundDistribution: { populate: "*" },
                   otherInfoList: {
                     populate: { infoList: { populate: "*" } },
                   },
@@ -1945,7 +1947,14 @@ const processNavHistory = async (records, doc, uploadedFile, strapi) => {
       filters: { ticker: { $eqi: ticker } },
       populate: {
         fundOverview: {
-          populate: { fundNav: { populate: "*" } },
+          populate: {
+            fundInfo: { populate: "*" },
+            fundNav: { populate: "*" },
+            fundDistribution: { populate: "*" },
+            otherInfoList: {
+              populate: { infoList: { populate: "*" } },
+            },
+          },
         },
       },
     });
