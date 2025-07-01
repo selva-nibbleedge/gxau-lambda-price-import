@@ -44,7 +44,7 @@ const processDistribution = async (records, doc, db) => {
         WITH existing_distributions AS (
           SELECT pd.id, pd.ex_date, p.ticker
           FROM product_distributions pd
-          JOIN product_distributions_product_lnks pdpl ON pd.id = pdpl.product_distribution_id
+          JOIN product_distributions_product_lnk pdpl ON pd.id = pdpl.product_distribution_id
           JOIN products p ON pdpl.product_id = p.id
         ),
         inserted_distributions AS (
@@ -103,7 +103,7 @@ const processDistribution = async (records, doc, db) => {
           )
           RETURNING id, x.ticker
         )
-        INSERT INTO product_distributions_product_lnks (product_distribution_id, product_id)
+        INSERT INTO product_distributions_product_lnk (product_distribution_id, product_id)
         SELECT id, p.id
         FROM (
           SELECT id, ticker FROM inserted_distributions
