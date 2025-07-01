@@ -1,9 +1,8 @@
 const {
   getDbPool,
-  createMockStrapi,
+  createDbConnection,
+  readFilesFromS3,
   getDateFromFileName,
-  processFolder,
-  s3Client,
 } = require("./shared");
 
 // S3 folder path for NAV history data
@@ -16,170 +15,155 @@ const NAV_HISTORY_FOLDER_PATH = "gxaustralia/inbound/nav/";
  * @param {Array} records - Records from CSV
  * @param {Object} doc - Daily import document record
  * @param {String} uploadedFile - Uploaded file URL
- * @param {Object} strapi - Mock Strapi instance
+ * @param {Object} db - Database connection
  */
-const processNavHistory = async (records, doc, uploadedFile, strapi) => {
+const processNavHistory = async (records, doc, uploadedFile, db) => {
   try {
     const ticker = doc.file.split("/")[4].split("_")[0];
     if (!ticker) {
       throw new Error("Unable to extract ticker from file name");
     }
 
-    const product = await strapi.documents("api::product.product").findFirst({
-      filters: { ticker: { $eqi: ticker } },
-      populate: {
-        fundOverview: {
-          populate: {
-            fundInfo: { populate: { otherInfoList: { populate: "*" } } },
-            fundNav: { populate: { otherInfoList: { populate: "*" } } },
-            fundDistribution: {
-              populate: { otherInfoList: { populate: "*" } },
-            },
-            otherInfoList: {
-              populate: { infoList: { populate: "*" } },
-            },
-          },
-        },
-      },
-    });
+    const product = (
+      await db.query(`SELECT * FROM products WHERE LOWER(ticker) = LOWER($1)`, [
+        ticker,
+      ])
+    ).rows[0];
 
     if (!product) {
       throw new Error("No product found");
     }
 
-    const fundNav = product.fundOverview?.fundNav
-      ? product.fundOverview.fundNav
-      : { __component: "component.fund-nav" };
+    let fundNav = (
+      await db.query(
+        `SELECT 
+        p.id as product_id,
+        p.ticker,
+        CASE 
+          WHEN cfn.id IS NOT NULL THEN 
+            json_build_object(
+              'id', cfn.id,
+              'heading', cfn.heading,
+              'show_date_subheading', cfn.show_date_subheading,
+              'show_nav': cfn.show_nav,
+              'nav_label', cfn.nav_label,
+              'show_currency', cfn.show_currency,
+              'currency_label', cfn.currency_label,
+              'show_shares', cfn.show_shares,
+              'shares_label', cfn.shares_label,
+              'show_aum', cfn.show_aum,
+              'aum_label', cfn.aum_label,
+              'show_nav_history', cfn.show_nav_history,
+              'nav_history_label', cfn.nav_history_label,
+              'show_i_nav', cfn.show_i_nav,
+              'sub_heading', cfn.sub_heading,
+              'nav_history_link', cfn.nav_history_link
+            )
+          ELSE NULL
+        END as fundNav,
+        CASE 
+          WHEN csfo.id IS NOT NULL THEN 
+            json_build_object(
+              'id', csfo.id,
+              'content', csfo.content
+            )
+          ELSE NULL
+        END as fundOverview
+      FROM products p
+      LEFT JOIN products_cmps pc ON p.id = pc.entity_id 
+        AND pc.component_type = 'section.fund-overview' 
+        AND pc.field = 'fundOverview'
+      LEFT JOIN components_section_fund_overviews csfo ON pc.cmp_id = csfo.id
+      LEFT JOIN components_section_fund_overviews_cmps csfoc ON csfo.id = csfoc.entity_id 
+        AND csfoc.component_type = 'component.fund-nav'
+      LEFT JOIN components_component_fund_navs cfn ON csfoc.cmp_id = cfn.id
+      WHERE p.document_id = $1
+      ORDER BY p.id, csfoc.order;`,
+        [product.document_id]
+      )
+    ).rows;
 
-    fundNav.navHistoryLink = uploadedFile;
+    for (const row of fundNav) {
+      console.log("row", row);
+      if (!row.product_id) {
+        throw new Error("No product_id found when searching for fund nav");
+      }
 
-    const updatedFundOverview = {
-      __component: "section.fund-overview",
-      ...(product.fundOverview || {}),
-      fundNav: fundNav,
-    };
+      if (!row.fundNav || !row.fundNav.id) {
+        let fundOverview = row.fundOverview;
+        if (!fundOverview) {
+          // create a new fund overview
+          fundOverview = (
+            await db.query(
+              `INSERT INTO components_section_fund_overviews (content) VALUES ($1) RETURNING *`,
+              [""]
+            )
+          ).rows[0];
 
-    await strapi.documents("api::product.product").update({
-      documentId: product.documentId,
-      data: { fundOverview: updatedFundOverview },
-    });
+          // add the fund overview to the product
+          await db.query(
+            `INSERT INTO products_cmps (entity_id, component_type, field, cmp_id) VALUES ($1, $2, $3, $4)`,
+            [
+              row.product_id,
+              "section.fund-overview",
+              "fundOverview",
+              fundOverview.id,
+            ]
+          );
+        }
 
-    await strapi.documents("api::daily-import.daily-import").update({
-      documentId: doc.documentId,
-      data: { processed: true },
-    });
+        const fundNavSection = (
+          await db.query(
+            `INSERT INTO components_component_fund_navs 
+            (heading, show_date_subheading, 
+            show_nav, nav_label, show_currency, currency_label, 
+            show_shares, shares_label, show_aum, aum_label, 
+            show_nav_history, nav_history_label,
+            sub_heading, nav_history_link) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14) RETURNING *`,
+            [
+              "Nav Information",
+              true,
+              true,
+              "Nav/Unit (A$)",
+              true,
+              "Currency (NAV)",
+              true,
+              "Shares Outstanding",
+              true,
+              "Assets Under Management (A$)",
+              true,
+              "Nav History",
+              "",
+              uploadedFile,
+            ]
+          )
+        ).rows[0];
+
+        await db.query(
+          `INSERT INTO components_section_fund_overviews_cmps (entity_id, component_type, field, cmp_id) VALUES ($1, $2, $3, $4)`,
+          [fundOverview.id, "component.fund-nav", "fundNav", fundNavSection.id]
+        );
+
+        row.fundNav = fundNavSection;
+        row.fundOverview = fundOverview;
+      } else {
+        await db.query(
+          `UPDATE components_component_fund_navs SET nav_history_link = $1 WHERE id = $2`,
+          [uploadedFile, row.fundNav.id]
+        );
+      }
+    }
+
+    await db.query(
+      `UPDATE daily_imports SET processed = true, updated_at = $1 WHERE document_id = $2`,
+      [new Date(), doc.document_id]
+    );
   } catch (e) {
     console.error("Error in processNavHistory:", e);
-    await strapi.documents("api::daily-import.daily-import").update({
-      documentId: doc.documentId,
-      data: { notes: e.toString(), processed: false },
-    });
-  }
-};
-
-/**
- * Custom readFilesFromS3 function specifically for NAV history
- */
-const readNavHistoryFromS3 = async (strapi) => {
-  // Create a custom processFolder wrapper that uses our NAV history processor
-  const navProcessFolder = async (folder, allContents, type, strapi) => {
-    // For NAV history data, we need to upload files to media and handle special PCF-like processing
-    await processFolder(folder, allContents, type, strapi, processNavHistory);
-  };
-
-  const prefix = NAV_HISTORY_FOLDER_PATH;
-  const type = prefix.split("/").length >= 3 ? prefix.split("/")[2] : null;
-  if (!type) throw new Error(`Prefix is not valid: ${prefix}`);
-
-  // S3 file listing with pagination
-  const params = { Bucket: "globalx-sftp-data", Prefix: prefix };
-  let allContents = [];
-  let continuationToken = undefined;
-
-  do {
-    const data = await s3Client
-      .listObjectsV2({
-        ...params,
-        ContinuationToken: continuationToken,
-      })
-      .promise();
-    allContents.push(...(data.Contents || []));
-    continuationToken = data.NextContinuationToken;
-  } while (continuationToken);
-
-  // Create or update file list record
-  let listRecord = await strapi
-    .documents("api::daily-import.daily-import")
-    .findFirst({
-      filters: {
-        type: { $eq: type },
-        date: {
-          $gte: new Date(new Date().setHours(0, 0, 0, 0)),
-          $lt: new Date(new Date().setHours(24, 0, 0, 0)),
-        },
-        file: { $eq: null },
-      },
-    });
-
-  if (!listRecord) {
-    listRecord = await strapi
-      .documents("api::daily-import.daily-import")
-      .create({
-        data: {
-          type: type,
-          date: new Date(),
-          notes: "File list",
-          data: allContents
-            .sort((a, b) => a.LastModified.getTime() - b.LastModified.getTime())
-            .map((obj) => obj.Key)
-            .filter(Boolean),
-          processed: false,
-        },
-      });
-  } else {
-    listRecord = await strapi
-      .documents("api::daily-import.daily-import")
-      .update({
-        documentId: listRecord.documentId,
-        data: {
-          date: new Date(),
-          data: allContents
-            .sort((a, b) => a.LastModified.getTime() - b.LastModified.getTime())
-            .map((obj) => obj.Key)
-            .filter(Boolean),
-        },
-      });
-  }
-
-  // Extract date-based sub-folders
-  const subFolders = [
-    ...new Set(
-      allContents
-        .sort((a, b) => a.LastModified.getTime() - b.LastModified.getTime())
-        .map((obj) => {
-          const parts = obj.Key.split("/");
-          return parts.length > 4 ? parts.slice(0, 4).join("/") : null;
-        })
-        .filter(Boolean)
-        .filter((x) => {
-          const date = getDateFromFileName(x);
-          return date instanceof Date && !isNaN(date.getTime());
-        })
-    ),
-  ];
-
-  // Process latest folders (current and previous day)
-  const latestFolder = Array.from(subFolders).pop();
-  const secondLatestFolder = Array.from(subFolders).slice(-2)[0];
-
-  if (secondLatestFolder) {
-    console.log("Processing second latest folder:", secondLatestFolder);
-    await navProcessFolder(secondLatestFolder, allContents, type, strapi);
-  }
-
-  if (latestFolder) {
-    console.log("Processing latest folder:", latestFolder);
-    await navProcessFolder(latestFolder, allContents, type, strapi);
+    await db.query(
+      `UPDATE daily_imports SET processed = false, notes = $1, updated_at = $2 WHERE document_id = $3`,
+      [e.toString(), new Date(), doc.document_id]
+    );
   }
 };
 
@@ -195,14 +179,13 @@ exports.handler = async (event) => {
     client = await pool.connect();
     await client.query("SELECT 1");
     console.log("Database connection successful");
-
-    const strapi = createMockStrapi(client);
-    await readNavHistoryFromS3(strapi);
+    const db = createDbConnection(client);
+    await readFilesFromS3(NAV_HISTORY_FOLDER_PATH, db, processNavHistory);
 
     return {
       statusCode: 200,
       body: JSON.stringify({
-        message: "NAV history data import completed successfully",
+        message: "Nav history data import completed successfully",
       }),
     };
   } catch (error) {
