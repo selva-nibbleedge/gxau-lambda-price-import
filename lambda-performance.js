@@ -1,11 +1,9 @@
 const {
   getDbPool,
-  createMockStrapi,
-  getDateFromFileName,
+  createDbConnection,
+  readFilesFromS3,
   parseAsDate,
   safeParseFloat,
-  processFolder,
-  s3Client,
 } = require("./shared");
 
 // S3 folder path for performance data
@@ -17,19 +15,13 @@ const PERFORMANCE_FOLDER_PATH = "gxaustralia/inbound/performance/";
  *
  * @param {Array} records - Records from CSV
  * @param {Object} doc - Daily import document record
- * @param {String} uploadedFile - Uploaded file URL (not used for performance)
- * @param {Object} strapi - Mock Strapi instance
+ * @param {Object} db - Database connection
  */
-const processPerformance = async (records, doc, uploadedFile, strapi) => {
+const processPerformance = async (records, doc, db) => {
   try {
+    const performanceRecords = [];
     for (const record of records) {
       if (!record.fundid) continue;
-
-      const product = await strapi.documents("api::product.product").findFirst({
-        filters: { ticker: { $eqi: record.fundid } },
-      });
-
-      if (!product) continue;
 
       const performanceData = {
         as_of_date: parseAsDate(record["as_of_date"]),
@@ -67,177 +59,187 @@ const processPerformance = async (records, doc, uploadedFile, strapi) => {
         inception_td: safeParseFloat(record["inception_td"]),
       };
 
-      // Check if performance record already exists
-      const existingPerformance = await strapi.client.query(
-        `SELECT pp.* FROM product_performances pp
-         JOIN product_performances_product_lnk pppl ON pp.id = pppl.product_performance_id
-         WHERE pppl.product_id = $1 AND pp.as_of_date = $2`,
-        [product.id, parseAsDate(record["as_of_date"])]
-      );
-
-      if (existingPerformance.rows.length > 0) {
-        // Update existing performance
-        const performanceId = existingPerformance.rows[0].id;
-        const columns = Object.keys(performanceData);
-        const values = Object.values(performanceData);
-        const setClause = columns
-          .map((col, idx) => `${col} = $${idx + 2}`)
-          .join(", ");
-
-        await strapi.client.query(
-          `UPDATE product_performances SET ${setClause}, updated_at = NOW() WHERE id = $1`,
-          [performanceId, ...values]
-        );
-      } else {
-        // Create new performance record
-        const documentId = strapi.componentManager.generateUuid();
-        const columns = Object.keys(performanceData);
-        const values = Object.values(performanceData);
-        const placeholders = columns.map((_, idx) => `$${idx + 2}`).join(", ");
-
-        const insertResult = await strapi.client.query(
-          `INSERT INTO product_performances (document_id, ${columns.join(
-            ", "
-          )}, created_at, updated_at) 
-           VALUES ($1, ${placeholders}, NOW(), NOW()) RETURNING id`,
-          [documentId, ...values]
-        );
-
-        const performanceId = insertResult.rows[0].id;
-
-        // Create linking record
-        await strapi.client.query(
-          `INSERT INTO product_performances_product_lnk (product_performance_id, product_id) VALUES ($1, $2)`,
-          [performanceId, product.id]
-        );
-      }
+      performanceRecords.push(performanceData);
     }
 
-    await strapi.documents("api::daily-import.daily-import").update({
-      documentId: doc.documentId,
-      data: { processed: true },
-    });
+    if (performanceRecords.length > 0) {
+      // Bulk upsert query with linking tables
+      const query = `
+        WITH existing_performances AS (
+          SELECT pp.id, pp.as_of_date, p.ticker
+          FROM product_performances pp
+          JOIN product_performances_product_lnk pppl ON pp.id = pppl.product_performance_id
+          JOIN products p ON pppl.product_id = p.id
+        ),
+        inserted_performances AS ( 
+          INSERT INTO product_performances (
+            document_id, as_of_date, one_month, three_month, ytd, one_year, three_year, five_year, ten_year, inception,
+            one_month_in, three_month_in, ytd_in, one_year_in, three_year_in, five_year_in, ten_year_in, inception_in,
+            one_month_te, three_month_te, ytd_te, one_year_te, three_year_te, five_year_te, ten_year_te, inception_te,
+            one_month_td, three_month_td, ytd_td, one_year_td, three_year_td, five_year_td, ten_year_td, inception_td,
+            created_at, updated_at, published_at
+          )
+          SELECT
+            gen_random_uuid(), x.as_of_date, x.one_month, x.three_month, x.ytd, x.one_year, x.three_year, x.five_year, x.ten_year, x.inception,
+            x.one_month_in, x.three_month_in, x.ytd_in, x.one_year_in, x.three_year_in, x.five_year_in, x.ten_year_in, x.inception_in,
+            x.one_month_te, x.three_month_te, x.ytd_te, x.one_year_te, x.three_year_te, x.five_year_te, x.ten_year_te, x.inception_te,
+            x.one_month_td, x.three_month_td, x.ytd_td, x.one_year_td, x.three_year_td, x.five_year_td, x.ten_year_td, x.inception_td,
+            NOW(), NOW(), NOW()
+          FROM jsonb_to_recordset('${JSON.stringify(performanceRecords).replace(
+            /'/g,
+            "''"
+          )}') AS x(
+            as_of_date timestamp,
+            one_month float,
+            three_month float,
+            ytd float,
+            one_year float,
+            three_year float,
+            five_year float,
+            ten_year float,
+            inception float,
+            one_month_in float,
+            three_month_in float,
+            ytd_in float,
+            one_year_in float,
+            three_year_in float,
+            five_year_in float,
+            ten_year_in float,
+            inception_in float,
+            one_month_te float,
+            three_month_te float,
+            ytd_te float,
+            one_year_te float,
+            three_year_te float,
+            five_year_te float,
+            ten_year_te float,
+            inception_te float,
+            one_month_td float,
+            three_month_td float,
+            ytd_td float,
+            one_year_td float,
+            three_year_td float,
+            five_year_td float,
+            ten_year_td float,
+            inception_td float,
+            ticker text
+          )
+          WHERE NOT EXISTS (
+            SELECT 1 FROM existing_performances ep
+            JOIN products p ON LOWER(p.ticker) = LOWER(ep.ticker)
+            WHERE ep.as_of_date = x.as_of_date AND LOWER(p.ticker) = LOWER(x.ticker)
+          )
+          RETURNING id, x.ticker
+        ),
+        updated_performances AS (
+          UPDATE product_performances pp
+          SET
+            one_month = x.one_month,
+            three_month = x.three_month,
+            ytd = x.ytd,
+            one_year = x.one_year,
+            three_year = x.three_year,
+            five_year = x.five_year,
+            ten_year = x.ten_year,
+            inception = x.inception,
+            one_month_in = x.one_month_in,
+            three_month_in = x.three_month_in,
+            ytd_in = x.ytd_in,
+            one_year_in = x.one_year_in,
+            three_year_in = x.three_year_in,
+            five_year_in = x.five_year_in,
+            ten_year_in = x.ten_year_in,
+            inception_in = x.inception_in,
+            one_month_te = x.one_month_te,
+            three_month_te = x.three_month_te,
+            ytd_te = x.ytd_te,
+            one_year_te = x.one_year_te,
+            three_year_te = x.three_year_te,
+            five_year_te = x.five_year_te,
+            ten_year_te = x.ten_year_te,
+            inception_te = x.inception_te,
+            one_month_td = x.one_month_td,
+            three_month_td = x.three_month_td,
+            ytd_td = x.ytd_td,
+            one_year_td = x.one_year_td,
+            three_year_td = x.three_year_td,
+            five_year_td = x.five_year_td,
+            ten_year_td = x.ten_year_td,
+            inception_td = x.inception_td,
+            updated_at = NOW()
+          FROM jsonb_to_recordset('${JSON.stringify(performanceRecords).replace(
+            /'/g,
+            "''"
+          )}') AS x(
+            as_of_date timestamp,
+            one_month float,
+            three_month float,
+            ytd float,
+            one_year float,
+            three_year float,
+            five_year float,
+            ten_year float,
+            inception float,
+            one_month_in float,
+            three_month_in float,
+            ytd_in float,
+            one_year_in float,
+            three_year_in float,
+            five_year_in float,
+            ten_year_in float,
+            inception_in float,
+            one_month_te float,
+            three_month_te float,
+            ytd_te float,
+            one_year_te float,
+            three_year_te float,
+            five_year_te float,
+            ten_year_te float,
+            inception_te float,
+            one_month_td float,
+            three_month_td float,
+            ytd_td float,
+            one_year_td float,
+            three_year_td float,
+            five_year_td float,
+            ten_year_td float,
+            inception_td float,
+            ticker text
+          )
+          WHERE NOT EXISTS (
+            SELECT 1 FROM existing_performances ep
+            JOIN products p ON LOWER(p.ticker) = LOWER(ep.ticker)
+            WHERE ep.as_of_date = x.as_of_date AND LOWER(p.ticker) = LOWER(x.ticker)
+          )
+          RETURNING id, x.ticker
+        )
+        INSERT INTO product_performances_product_lnk (product_performance_id, product_id)
+        SELECT id, p.id
+        FROM (
+          SELECT id, ticker FROM inserted_performances
+          UNION
+          SELECT id, ticker FROM updated_performances
+        ) combined_performances
+        JOIN products p ON LOWER(p.ticker) = LOWER(combined_performances.ticker)
+        ON CONFLICT (product_performance_id, product_id) DO NOTHING
+      `;
+
+      await db.query(query);
+      console.log(
+        `Bulk upsert of ${performanceRecords.length} performance records completed`
+      );
+    }
+
+    await db.query(
+      `UPDATE daily_imports SET processed = true, updated_at = $1 WHERE document_id = $2`,
+      [new Date(), doc.document_id]
+    );
   } catch (e) {
     console.error("Error in processPerformance:", e);
-    await strapi.documents("api::daily-import.daily-import").update({
-      documentId: doc.documentId,
-      data: { notes: e.toString(), processed: false },
-    });
-  }
-};
-
-/**
- * Custom readFilesFromS3 function specifically for performance
- */
-const readPerformanceFromS3 = async (strapi) => {
-  // Create a custom processFolder wrapper that uses our performance processor
-  const performanceProcessFolder = async (
-    folder,
-    allContents,
-    type,
-    strapi
-  ) => {
-    await processFolder(folder, allContents, type, strapi, processPerformance);
-  };
-
-  const prefix = PERFORMANCE_FOLDER_PATH;
-  const type = prefix.split("/").length >= 3 ? prefix.split("/")[2] : null;
-  if (!type) throw new Error(`Prefix is not valid: ${prefix}`);
-
-  // S3 file listing with pagination
-  const params = { Bucket: "globalx-sftp-data", Prefix: prefix };
-  let allContents = [];
-  let continuationToken = undefined;
-
-  do {
-    const data = await s3Client
-      .listObjectsV2({
-        ...params,
-        ContinuationToken: continuationToken,
-      })
-      .promise();
-    allContents.push(...(data.Contents || []));
-    continuationToken = data.NextContinuationToken;
-  } while (continuationToken);
-
-  // Create or update file list record
-  let listRecord = await strapi
-    .documents("api::daily-import.daily-import")
-    .findFirst({
-      filters: {
-        type: { $eq: type },
-        date: {
-          $gte: new Date(new Date().setHours(0, 0, 0, 0)),
-          $lt: new Date(new Date().setHours(24, 0, 0, 0)),
-        },
-        file: { $eq: null },
-      },
-    });
-
-  if (!listRecord) {
-    listRecord = await strapi
-      .documents("api::daily-import.daily-import")
-      .create({
-        data: {
-          type: type,
-          date: new Date(),
-          notes: "File list",
-          data: allContents
-            .sort((a, b) => a.LastModified.getTime() - b.LastModified.getTime())
-            .map((obj) => obj.Key)
-            .filter(Boolean),
-          processed: false,
-        },
-      });
-  } else {
-    listRecord = await strapi
-      .documents("api::daily-import.daily-import")
-      .update({
-        documentId: listRecord.documentId,
-        data: {
-          date: new Date(),
-          data: allContents
-            .sort((a, b) => a.LastModified.getTime() - b.LastModified.getTime())
-            .map((obj) => obj.Key)
-            .filter(Boolean),
-        },
-      });
-  }
-
-  // Extract date-based sub-folders
-  const subFolders = [
-    ...new Set(
-      allContents
-        .sort((a, b) => a.LastModified.getTime() - b.LastModified.getTime())
-        .map((obj) => {
-          const parts = obj.Key.split("/");
-          return parts.length > 4 ? parts.slice(0, 4).join("/") : null;
-        })
-        .filter(Boolean)
-        .filter((x) => {
-          const date = getDateFromFileName(x);
-          return date instanceof Date && !isNaN(date.getTime());
-        })
-    ),
-  ];
-
-  // Process latest folders (current and previous day)
-  const latestFolder = Array.from(subFolders).pop();
-  const secondLatestFolder = Array.from(subFolders).slice(-2)[0];
-
-  if (secondLatestFolder) {
-    console.log("Processing second latest folder:", secondLatestFolder);
-    await performanceProcessFolder(
-      secondLatestFolder,
-      allContents,
-      type,
-      strapi
+    await db.query(
+      `UPDATE daily_imports SET processed = false, notes = $1, updated_at = $2 WHERE document_id = $3`,
+      [e.toString(), new Date(), doc.document_id]
     );
-  }
-
-  if (latestFolder) {
-    console.log("Processing latest folder:", latestFolder);
-    await performanceProcessFolder(latestFolder, allContents, type, strapi);
   }
 };
 
@@ -253,9 +255,8 @@ exports.handler = async (event) => {
     client = await pool.connect();
     await client.query("SELECT 1");
     console.log("Database connection successful");
-
-    const strapi = createMockStrapi(client);
-    await readPerformanceFromS3(strapi);
+    const db = createDbConnection(client);
+    await readFilesFromS3(PERFORMANCE_FOLDER_PATH, db, processPerformance);
 
     return {
       statusCode: 200,
