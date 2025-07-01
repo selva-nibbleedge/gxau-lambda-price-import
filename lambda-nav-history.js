@@ -37,15 +37,14 @@ const processNavHistory = async (records, doc, uploadedFile, db) => {
     let fundNav = (
       await db.query(
         `SELECT 
-        p.id as product_id,
-        p.ticker,
-        CASE 
-          WHEN cfn.id IS NOT NULL THEN 
-            json_build_object(
+          p.id as product_id,
+          p.ticker,
+          (
+            SELECT json_build_object(
               'id', cfn.id,
               'heading', cfn.heading,
               'show_date_subheading', cfn.show_date_subheading,
-              'show_nav': cfn.show_nav,
+              'show_nav', cfn.show_nav,
               'nav_label', cfn.nav_label,
               'show_currency', cfn.show_currency,
               'currency_label', cfn.currency_label,
@@ -56,29 +55,35 @@ const processNavHistory = async (records, doc, uploadedFile, db) => {
               'show_nav_history', cfn.show_nav_history,
               'nav_history_label', cfn.nav_history_label,
               'show_i_nav', cfn.show_i_nav,
-              'sub_heading', cfn.sub_heading,
+              'subheading', cfn.subheading,
               'nav_history_link', cfn.nav_history_link
             )
-          ELSE NULL
-        END as fundNav,
-        CASE 
-          WHEN csfo.id IS NOT NULL THEN 
-            json_build_object(
+            FROM products_cmps pc
+            JOIN components_section_fund_overviews csfo ON pc.cmp_id = csfo.id
+            JOIN components_section_fund_overviews_cmps csfoc ON csfo.id = csfoc.entity_id 
+            JOIN components_component_fund_navs cfn ON csfoc.cmp_id = cfn.id
+            WHERE pc.entity_id = p.id 
+              AND pc.component_type = 'section.fund-overview' 
+              AND pc.field = 'fundOverview'
+              AND csfoc.component_type = 'component.fund-nav'
+            ORDER BY csfoc.order
+            LIMIT 1
+          ) as fundNav,
+          (
+            SELECT json_build_object(
               'id', csfo.id,
               'content', csfo.content
             )
-          ELSE NULL
-        END as fundOverview
-      FROM products p
-      LEFT JOIN products_cmps pc ON p.id = pc.entity_id 
-        AND pc.component_type = 'section.fund-overview' 
-        AND pc.field = 'fundOverview'
-      LEFT JOIN components_section_fund_overviews csfo ON pc.cmp_id = csfo.id
-      LEFT JOIN components_section_fund_overviews_cmps csfoc ON csfo.id = csfoc.entity_id 
-        AND csfoc.component_type = 'component.fund-nav'
-      LEFT JOIN components_component_fund_navs cfn ON csfoc.cmp_id = cfn.id
-      WHERE p.document_id = $1
-      ORDER BY p.id, csfoc.order;`,
+            FROM products_cmps pc
+            JOIN components_section_fund_overviews csfo ON pc.cmp_id = csfo.id
+            WHERE pc.entity_id = p.id 
+              AND pc.component_type = 'section.fund-overview' 
+              AND pc.field = 'fundOverview'
+            LIMIT 1
+          ) as fundOverview
+        FROM products p
+        WHERE p.document_id = $1
+        ORDER BY p.id;`,
         [product.document_id]
       )
     ).rows;
@@ -118,8 +123,8 @@ const processNavHistory = async (records, doc, uploadedFile, db) => {
             (heading, show_date_subheading, 
             show_nav, nav_label, show_currency, currency_label, 
             show_shares, shares_label, show_aum, aum_label, 
-            show_nav_history, nav_history_label,
-            sub_heading, nav_history_link) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14) RETURNING *`,
+            show_nav_history, nav_history_label, show_i_nav,
+            subheading, nav_history_link) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15) RETURNING *`,
             [
               "Nav Information",
               true,
@@ -133,6 +138,7 @@ const processNavHistory = async (records, doc, uploadedFile, db) => {
               "Assets Under Management (A$)",
               true,
               "Nav History",
+              true,
               "",
               uploadedFile,
             ]
