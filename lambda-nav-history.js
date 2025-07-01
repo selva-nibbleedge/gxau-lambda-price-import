@@ -1,9 +1,4 @@
-const {
-  getDbPool,
-  createDbConnection,
-  readFilesFromS3,
-  getDateFromFileName,
-} = require("./shared");
+const { getDbPool, createDbConnection, readFilesFromS3 } = require("./shared");
 
 // S3 folder path for NAV history data
 const NAV_HISTORY_FOLDER_PATH = "gxaustralia/inbound/nav/";

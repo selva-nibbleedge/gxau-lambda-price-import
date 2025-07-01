@@ -1,11 +1,9 @@
 const {
   getDbPool,
-  createMockStrapi,
-  getDateFromFileName,
+  createDbConnection,
+  readFilesFromS3,
   safeParseFloat,
   safeParseInt,
-  processFolder,
-  s3Client,
 } = require("./shared");
 
 // S3 folder path for PCF data
@@ -18,36 +16,20 @@ const PCF_FOLDER_PATH = "gxaustralia/inbound/pcf/";
  * @param {Array} records - Records from CSV/XLSX
  * @param {Object} doc - Daily import document record
  * @param {String} uploadedFile - Uploaded file URL
- * @param {Object} strapi - Mock Strapi instance
+ * @param {Object} db - Database connection
  */
-const processPcf = async (records, doc, uploadedFile, strapi) => {
+const processPcf = async (records, doc, uploadedFile, db) => {
   try {
     const ticker = doc.file.split("/")[4].split("_")[1];
     if (!ticker) {
       throw new Error("Unable to extract ticker from file name");
     }
 
-    const product = await strapi.documents("api::product.product").findFirst({
-      filters: { ticker: { $eqi: ticker } },
-      ...(ticker.toLowerCase() === "ebtc" || ticker.toLowerCase() === "eeth"
-        ? {
-            populate: {
-              fundOverview: {
-                populate: {
-                  fundInfo: { populate: { otherInfoList: { populate: "*" } } },
-                  fundNav: { populate: { otherInfoList: { populate: "*" } } },
-                  fundDistribution: {
-                    populate: { otherInfoList: { populate: "*" } },
-                  },
-                  otherInfoList: {
-                    populate: { infoList: { populate: "*" } },
-                  },
-                },
-              },
-            },
-          }
-        : {}),
-    });
+    const product = (
+      await db.query(`SELECT * FROM products WHERE LOWER(ticker) = LOWER($1)`, [
+        ticker,
+      ])
+    ).rows;
 
     if (!product) {
       throw new Error("No product found");
@@ -81,325 +63,412 @@ const processPcf = async (records, doc, uploadedFile, strapi) => {
       }));
 
       // Complex bulk upsert query with linking tables
-      const query = `
-        WITH existing_pcfs AS (
-          SELECT pp.id, pp.date, pp.name
-          FROM product_pcfs pp
-          JOIN product_pcfs_product_lnk ppl ON pp.id = ppl.product_pcf_id
-          WHERE ppl.product_id = ${product.id}
-        ),
-        inserted_pcfs AS (
-          INSERT INTO product_pcfs (
-            document_id, date, name, isin, sedol, bloomberg_ticker, num_shares, 
-            local_ccy, local_ccy_price, market_value_base_ccy, weight, 
-            sector, country_region, issuer, num_contracts, 
-            notional_value_base_ccy, multiplier, security_type, 
-            num_contracts_amount, created_at, updated_at
+      const query = (pid) => {
+        return `
+          WITH existing_pcfs AS (
+            SELECT pp.id, pp.date, pp.name
+            FROM product_pcfs pp
+            JOIN product_pcfs_product_lnk ppl ON pp.id = ppl.product_pcf_id
+            WHERE ppl.product_id = ${pid}
+          ),
+          inserted_pcfs AS (
+            INSERT INTO product_pcfs (
+              document_id, date, name, isin, sedol, bloomberg_ticker, num_shares, 
+              local_ccy, local_ccy_price, market_value_base_ccy, weight, 
+              sector, country_region, issuer, num_contracts, 
+              notional_value_base_ccy, multiplier, security_type, 
+              num_contracts_amount, created_at, updated_at
+            )
+            SELECT 
+              gen_random_uuid(), x.date, x.name, x.isin, x.sedol, x.bloomberg_ticker, x.num_shares,
+              x.local_ccy, x.local_ccy_price, x.market_value_base_ccy, x.weight,
+              x.sector, x.country_region, x.issuer, x.num_contracts,
+              x.notional_value_base_ccy, x.multiplier, x.security_type,
+              x.num_contracts_amount, NOW(), NOW()
+            FROM jsonb_to_recordset('${JSON.stringify(pcfDataArray).replace(
+              /'/g,
+              "''"
+            )}') AS x(
+              date timestamp,
+              name text,
+              isin text,
+              sedol text,
+              bloomberg_ticker text,
+              num_shares float,
+              local_ccy text,
+              local_ccy_price float,
+              market_value_base_ccy integer,
+              weight float,
+              sector text,
+              country_region text,
+              issuer text,
+              num_contracts integer,
+              notional_value_base_ccy float,
+              multiplier integer,
+              security_type text,
+              num_contracts_amount float
+            )
+            WHERE NOT EXISTS (
+              SELECT 1 FROM existing_pcfs ep 
+              WHERE ep.date = x.date AND ep.name = x.name
+            )
+            RETURNING id, date, name
+          ),
+          updated_pcfs AS (
+            UPDATE product_pcfs pp
+            SET
+              isin = x.isin,
+              sedol = x.sedol,
+              bloomberg_ticker = x.bloomberg_ticker,
+              num_shares = x.num_shares,
+              local_ccy = x.local_ccy,
+              local_ccy_price = x.local_ccy_price,
+              market_value_base_ccy = x.market_value_base_ccy,
+              weight = x.weight,
+              sector = x.sector,
+              country_region = x.country_region,
+              issuer = x.issuer,
+              num_contracts = x.num_contracts,
+              notional_value_base_ccy = x.notional_value_base_ccy,
+              multiplier = x.multiplier,
+              security_type = x.security_type,
+              num_contracts_amount = x.num_contracts_amount,
+              updated_at = NOW()
+            FROM jsonb_to_recordset('${JSON.stringify(pcfDataArray).replace(
+              /'/g,
+              "''"
+            )}') AS x(
+              date timestamp,
+              name text,
+              isin text,
+              sedol text,
+              bloomberg_ticker text,
+              num_shares float,
+              local_ccy text,
+              local_ccy_price float,
+              market_value_base_ccy integer,
+              weight float,
+              sector text,
+              country_region text,
+              issuer text,
+              num_contracts integer,
+              notional_value_base_ccy float,
+              multiplier integer,
+              security_type text,
+              num_contracts_amount float
+            )
+            WHERE pp.id IN (SELECT id FROM existing_pcfs)
+              AND pp.date = x.date 
+              AND pp.name = x.name
+            RETURNING id
           )
-          SELECT 
-            gen_random_uuid(), x.date, x.name, x.isin, x.sedol, x.bloomberg_ticker, x.num_shares,
-            x.local_ccy, x.local_ccy_price, x.market_value_base_ccy, x.weight,
-            x.sector, x.country_region, x.issuer, x.num_contracts,
-            x.notional_value_base_ccy, x.multiplier, x.security_type,
-            x.num_contracts_amount, NOW(), NOW()
-          FROM jsonb_to_recordset('${JSON.stringify(pcfDataArray).replace(
-            /'/g,
-            "''"
-          )}') AS x(
-            date timestamp,
-            name text,
-            isin text,
-            sedol text,
-            bloomberg_ticker text,
-            num_shares float,
-            local_ccy text,
-            local_ccy_price float,
-            market_value_base_ccy integer,
-            weight float,
-            sector text,
-            country_region text,
-            issuer text,
-            num_contracts integer,
-            notional_value_base_ccy float,
-            multiplier integer,
-            security_type text,
-            num_contracts_amount float
-          )
-          WHERE NOT EXISTS (
-            SELECT 1 FROM existing_pcfs ep 
-            WHERE ep.date = x.date AND ep.name = x.name
-          )
-          RETURNING id, date, name
-        ),
-        updated_pcfs AS (
-          UPDATE product_pcfs pp
-          SET
-            isin = x.isin,
-            sedol = x.sedol,
-            bloomberg_ticker = x.bloomberg_ticker,
-            num_shares = x.num_shares,
-            local_ccy = x.local_ccy,
-            local_ccy_price = x.local_ccy_price,
-            market_value_base_ccy = x.market_value_base_ccy,
-            weight = x.weight,
-            sector = x.sector,
-            country_region = x.country_region,
-            issuer = x.issuer,
-            num_contracts = x.num_contracts,
-            notional_value_base_ccy = x.notional_value_base_ccy,
-            multiplier = x.multiplier,
-            security_type = x.security_type,
-            num_contracts_amount = x.num_contracts_amount,
-            updated_at = NOW()
-          FROM jsonb_to_recordset('${JSON.stringify(pcfDataArray).replace(
-            /'/g,
-            "''"
-          )}') AS x(
-            date timestamp,
-            name text,
-            isin text,
-            sedol text,
-            bloomberg_ticker text,
-            num_shares float,
-            local_ccy text,
-            local_ccy_price float,
-            market_value_base_ccy integer,
-            weight float,
-            sector text,
-            country_region text,
-            issuer text,
-            num_contracts integer,
-            notional_value_base_ccy float,
-            multiplier integer,
-            security_type text,
-            num_contracts_amount float
-          )
-          WHERE pp.id IN (SELECT id FROM existing_pcfs)
-            AND pp.date = x.date 
-            AND pp.name = x.name
-          RETURNING id
-        )
-        INSERT INTO product_pcfs_product_lnk (product_pcf_id, product_id)
-        SELECT id, ${product.id}
-        FROM (
-          SELECT id FROM inserted_pcfs
-          UNION
-          SELECT id FROM updated_pcfs
-        ) combined_pcfs
-        ON CONFLICT (product_pcf_id, product_id) DO NOTHING
-      `;
+          INSERT INTO product_pcfs_product_lnk (product_pcf_id, product_id)
+          SELECT id, ${pid}
+          FROM (
+            SELECT id FROM inserted_pcfs
+            UNION
+            SELECT id FROM updated_pcfs
+          ) combined_pcfs
+          JOIN products p ON LOWER(p.ticker) = LOWER($1)
+          ON CONFLICT (product_pcf_id, product_id) DO NOTHING
+        `;
+      };
 
-      await strapi.db.connection.raw(query);
+      await Promise.all(product.map((p) => db.query(query(p.id))));
 
       // Add note about bulk upsert completion
-      await strapi.documents("api::daily-import.daily-import").update({
-        documentId: doc.documentId,
-        data: { notes: `Bulk upsert of ${records.length} records completed` },
-      });
+      await db.query(
+        `UPDATE daily_imports SET notes = $1 WHERE document_id = $2`,
+        [`Bulk upsert of ${records.length} records completed`, doc.document_id]
+      );
     } else {
       // Handle crypto coin entitlements for EBTC/EETH
       if (ticker.toLowerCase() === "ebtc" || ticker.toLowerCase() === "eeth") {
-        const coin = product.fundOverview?.otherInfoList?.find(
-          (x) =>
-            x.internalId === "coin-entitlement" ||
-            x.heading === "Coin Entitlement"
-        );
+        const coinEntitlement = (
+          await db.query(
+            `SELECT 
+              p.id as product_id,
+              p.ticker,
+              (
+                SELECT json_build_object(
+                  'id', ilc.id,
+                  'heading', ilc.heading,
+                  'sub_heading', ilc.sub_heading,
+                  'internal_id', ilc.internal_id,
+                  'info_list', COALESCE(
+                    (SELECT json_agg(
+                      json_build_object(
+                        'id', ili.id,
+                        'label', ili.label,
+                        'value_type', ili.value_type,
+                        'text_value', ili.text_value,
+                        'internal_id', ili.internal_id
+                      ) ORDER BY ilcc.order
+                    )
+                    FROM components_component_info_list_cards_cmps ilcc
+                    INNER JOIN components_component_info_list_items ili ON ilcc.cmp_id = ili.id
+                    WHERE ilcc.entity_id = ilc.id 
+                      AND ilcc.component_type = 'component.info-list-item'
+                    ), '[]'::json
+                  )
+                )
+                FROM products_cmps pc
+                JOIN components_section_fund_overviews csfo ON pc.cmp_id = csfo.id
+                JOIN components_section_fund_overviews_cmps csfoc ON csfo.id = csfoc.entity_id 
+                JOIN components_component_info_list_cards ilc ON csfoc.cmp_id = ilc.id
+                WHERE pc.entity_id = p.id 
+                  AND pc.component_type = 'section.fund-overview' 
+                  AND pc.field = 'fundOverview'
+                  AND csfoc.component_type = 'component.info-list-card'
+                  AND (ilc.heading = 'Coin Entitlement' OR ilc.internal_id = 'coin-entitlement')
+                LIMIT 1
+              ) as infoCard,
+              (
+                SELECT json_build_object(
+                  'id', csfo.id,
+                  'content', csfo.content
+                )
+                FROM products_cmps pc
+                JOIN components_section_fund_overviews csfo ON pc.cmp_id = csfo.id
+                WHERE pc.entity_id = p.id 
+                  AND pc.component_type = 'section.fund-overview' 
+                  AND pc.field = 'fundOverview'
+                LIMIT 1
+              ) as fundOverview
+            FROM products p
+            WHERE p.document_id = $1
+            ORDER BY p.id;`,
+            [product.document_id]
+          )
+        ).rows;
 
-        const newInfoCard = !coin
-          ? {
-              __component: "component.info-list-card",
-              internalId: "coin-entitlement",
-              heading: "Coin Entitlement",
-              infoList: [],
+        for (const row of coinEntitlement) {
+          console.log("row", row);
+          if (!row.product_id) {
+            throw new Error(
+              `No product_id found when searching for coin entitlement`
+            );
+          }
+
+          if (!row.infoCard) {
+            let fundOverview = row.fundOverview;
+            if (!fundOverview) {
+              // create a new fund overview
+              fundOverview = (
+                await db.query(
+                  `INSERT INTO components_section_fund_overviews (content) VALUES ($1) RETURNING *`,
+                  [""]
+                )
+              ).rows[0];
+
+              // add the fund overview to the product
+              await db.query(
+                `INSERT INTO products_cmps (entity_id, component_type, field, cmp_id) VALUES ($1, $2, $3, $4)`,
+                [
+                  row.product_id,
+                  "section.fund-overview",
+                  "fundOverview",
+                  fundOverview.id,
+                ]
+              );
             }
-          : Object.assign({ __component: "component.info-list-card" }, coin);
 
-        if (ticker.toLowerCase() === "ebtc") {
-          const record = records.find((x) => Object.values(x).includes("BTC"));
-          newInfoCard.infoList = [
-            {
-              __component: "component.info-list-item",
-              label: "BTC",
-              valueType: "Text",
-              textValue: safeParseFloat(record["__EMPTY_8"]).toFixed(8),
-            },
-            {
-              __component: "component.info-list-item",
-              label: "PCF",
-              valueType: "Link",
-              linkValue: {
-                __component: "component.link",
-                url: uploadedFile,
-                label: "Download",
-                type: "External",
-              },
-            },
-          ];
-        } else if (ticker.toLowerCase() === "eeth") {
-          const record = records.find((x) => Object.values(x).includes("ETH"));
-          newInfoCard.infoList = [
-            {
-              __component: "component.info-list-item",
-              label: "ETH",
-              valueType: "Text",
-              textValue: safeParseFloat(record["__EMPTY_8"]).toFixed(8),
-            },
-            {
-              __component: "component.info-list-item",
-              label: "PCF",
-              valueType: "Link",
-              linkValue: {
-                __component: "component.link",
-                url: uploadedFile,
-                label: "Download",
-                type: "External",
-              },
-            },
-          ];
-        }
+            // create a new info card
+            const infoCard = (
+              await db.query(
+                `INSERT INTO components_component_info_list_cards (internal_id, heading, sub_heading) VALUES ($1, $2, $3) RETURNING *`,
+                ["coin-entitlement", "Coin Entitlement", "", []]
+              )
+            ).rows[0];
 
-        if (newInfoCard.infoList.length > 0) {
-          const updatedFundOverview = {
-            __component: "section.fund-overview",
-            ...(product.fundOverview || {}),
-            otherInfoList: [
-              ...(product.fundOverview?.otherInfoList || []).filter(
-                (x) =>
-                  x.internalId !== "coin-entitlement" &&
-                  x.heading !== "Coin Entitlement"
-              ),
-              newInfoCard,
-            ],
-          };
+            // add the info card to the fund overview
+            await db.query(
+              `INSERT INTO components_section_fund_overviews_cmps (entity_id, component_type, field, cmp_id, order) VALUES ($1, $2, $3, $4, $5)`,
+              [
+                fundOverview.id,
+                "component.info-list-card",
+                "otherInfoList",
+                infoCard.id,
+                0,
+              ]
+            );
 
-          await strapi.documents("api::product.product").update({
-            documentId: product.documentId,
-            data: { fundOverview: updatedFundOverview, pcf: uploadedFile },
-          });
+            row.infoCard = infoCard;
+            row.fundOverview = fundOverview;
+          }
+
+          if (ticker.toLowerCase() === "ebtc") {
+            const record = records.find((x) =>
+              Object.values(x).includes("BTC")
+            );
+            if (record) {
+              // update the info list item
+              const infoItem = (row.infoCard.infoList || []).find(
+                (x) => x.label === "BTC"
+              );
+              if (infoItem) {
+                infoItem.textValue = safeParseFloat(
+                  record["__EMPTY_8"]
+                ).toFixed(8);
+                await db.query(
+                  `UPDATE components_component_info_list_items SET text_value = $1 WHERE id = $2`,
+                  [infoItem.textValue, infoItem.id]
+                );
+              } else {
+                // create a new info list item
+                const newInfoItem = (
+                  await db.query(
+                    `INSERT INTO components_component_info_list_items (label, value_type, text_value) VALUES ($1, $2, $3) RETURNING *`,
+                    [
+                      "BTC",
+                      "Text",
+                      safeParseFloat(record["__EMPTY_8"]).toFixed(8),
+                    ]
+                  )
+                ).rows[0];
+
+                // add the info list item to the info card
+                await db.query(
+                  `INSERT INTO components_component_info_list_cards_cmps (entity_id, component_type, field, cmp_id, order) VALUES ($1, $2, $3, $4, $5)`,
+                  [
+                    row.infoCard.id,
+                    "component.info-list-item",
+                    "infoList",
+                    newInfoItem.id,
+                    row.infoCard.infoList.length,
+                  ]
+                );
+              }
+
+              // update the pcf
+              const pcf = (row.infoCard.infoList || []).find(
+                (x) => x.label === "PCF"
+              );
+              if (pcf) {
+                const existingLink = (
+                  await db.query(
+                    `SELECT * FROM components_component_info_list_items_cmps WHERE entity_id = $1 AND component_type = 'component.link' AND field = 'linkValue'`,
+                    [pcf.id]
+                  )
+                ).rows[0];
+                if (existingLink) {
+                  await db.query(
+                    `UPDATE components_component_links SET url = $1, label = $2, type = $3 WHERE id = $4`,
+                    [uploadedFile, "Download", "External", existingLink.id]
+                  );
+                } else {
+                  const link = (
+                    await db.query(
+                      `INSERT INTO components_component_links (url, label, type) VALUES ($1, $2, $3) RETURNING *`,
+                      [uploadedFile, "Download", "External"]
+                    )
+                  ).rows[0];
+
+                  // add the link to the info list item
+                  await db.query(
+                    `INSERT INTO components_component_info_list_items_cmps (entity_id, component_type, field, cmp_id) VALUES ($1, $2, $3, $4)`,
+                    [pcf.id, "component.link", "linkValue", link.id]
+                  );
+                }
+              }
+            }
+          } else if (ticker.toLowerCase() === "eeth") {
+            const record = records.find((x) =>
+              Object.values(x).includes("ETH")
+            );
+            if (record) {
+              // update the info list item
+              const infoItem = (row.infoCard.infoList || []).find(
+                (x) => x.label === "ETH"
+              );
+              if (infoItem) {
+                infoItem.textValue = safeParseFloat(
+                  record["__EMPTY_8"]
+                ).toFixed(8);
+                await db.query(
+                  `UPDATE components_component_info_list_items SET text_value = $1 WHERE id = $2`,
+                  [infoItem.textValue, infoItem.id]
+                );
+              } else {
+                // create a new info list item
+                const newInfoItem = (
+                  await db.query(
+                    `INSERT INTO components_component_info_list_items (label, value_type, text_value) VALUES ($1, $2, $3) RETURNING *`,
+                    [
+                      "ETH",
+                      "Text",
+                      safeParseFloat(record["__EMPTY_8"]).toFixed(8),
+                    ]
+                  )
+                ).rows[0];
+
+                // add the info list item to the info card
+                await db.query(
+                  `INSERT INTO components_component_info_list_cards_cmps (entity_id, component_type, field, cmp_id, order) VALUES ($1, $2, $3, $4, $5)`,
+                  [
+                    row.infoCard.id,
+                    "component.info-list-item",
+                    "infoList",
+                    newInfoItem.id,
+                    row.infoCard.infoList.length,
+                  ]
+                );
+              }
+
+              // update the pcf
+              const pcf = (row.infoCard.infoList || []).find(
+                (x) => x.label === "PCF"
+              );
+              if (pcf) {
+                const existingLink = (
+                  await db.query(
+                    `SELECT * FROM components_component_info_list_items_cmps WHERE entity_id = $1 AND component_type = 'component.link' AND field = 'linkValue'`,
+                    [pcf.id]
+                  )
+                ).rows[0];
+                if (existingLink) {
+                  await db.query(
+                    `UPDATE components_component_links SET url = $1, label = $2, type = $3 WHERE id = $4`,
+                    [uploadedFile, "Download", "External", existingLink.id]
+                  );
+                } else {
+                  const link = (
+                    await db.query(
+                      `INSERT INTO components_component_links (url, label, type) VALUES ($1, $2, $3) RETURNING *`,
+                      [uploadedFile, "Download", "External"]
+                    )
+                  ).rows[0];
+
+                  // add the link to the info list item
+                  await db.query(
+                    `INSERT INTO components_component_info_list_items_cmps (entity_id, component_type, field, cmp_id) VALUES ($1, $2, $3, $4)`,
+                    [pcf.id, "component.link", "linkValue", link.id]
+                  );
+                }
+              }
+            }
+          }
         }
       }
     }
 
-    await strapi.documents("api::product.product").update({
-      documentId: product.documentId,
-      data: { pcf: uploadedFile },
-    });
+    await db.query(
+      `UPDATE products SET updated_at = $1, pcf = $2 WHERE id IN (${product
+        .map((p) => p.id)
+        .join(",")})`,
+      [new Date(), uploadedFile]
+    );
 
-    await strapi.documents("api::daily-import.daily-import").update({
-      documentId: doc.documentId,
-      data: { processed: true },
-    });
+    await db.query(
+      `UPDATE daily_imports SET processed = true, updated_at = $1 WHERE document_id = $2`,
+      [new Date(), doc.document_id]
+    );
   } catch (e) {
     console.error("Error in processPcf:", e);
-    await strapi.documents("api::daily-import.daily-import").update({
-      documentId: doc.documentId,
-      data: { notes: e.toString(), processed: false },
-    });
-  }
-};
-
-/**
- * Custom readFilesFromS3 function specifically for PCF
- */
-const readPcfFromS3 = async (strapi) => {
-  // Create a custom processFolder wrapper that uses our PCF processor
-  const pcfProcessFolder = async (folder, allContents, type, strapi) => {
-    await processFolder(folder, allContents, type, strapi, processPcf);
-  };
-
-  const prefix = PCF_FOLDER_PATH;
-  const type = prefix.split("/").length >= 3 ? prefix.split("/")[2] : null;
-  if (!type) throw new Error(`Prefix is not valid: ${prefix}`);
-
-  // S3 file listing with pagination
-  const params = { Bucket: "globalx-sftp-data", Prefix: prefix };
-  let allContents = [];
-  let continuationToken = undefined;
-
-  do {
-    const data = await s3Client
-      .listObjectsV2({
-        ...params,
-        ContinuationToken: continuationToken,
-      })
-      .promise();
-    allContents.push(...(data.Contents || []));
-    continuationToken = data.NextContinuationToken;
-  } while (continuationToken);
-
-  // Create or update file list record
-  let listRecord = await strapi
-    .documents("api::daily-import.daily-import")
-    .findFirst({
-      filters: {
-        type: { $eq: type },
-        date: {
-          $gte: new Date(new Date().setHours(0, 0, 0, 0)),
-          $lt: new Date(new Date().setHours(24, 0, 0, 0)),
-        },
-        file: { $eq: null },
-      },
-    });
-
-  if (!listRecord) {
-    listRecord = await strapi
-      .documents("api::daily-import.daily-import")
-      .create({
-        data: {
-          type: type,
-          date: new Date(),
-          notes: "File list",
-          data: allContents
-            .sort((a, b) => a.LastModified.getTime() - b.LastModified.getTime())
-            .map((obj) => obj.Key)
-            .filter(Boolean),
-          processed: false,
-        },
-      });
-  } else {
-    listRecord = await strapi
-      .documents("api::daily-import.daily-import")
-      .update({
-        documentId: listRecord.documentId,
-        data: {
-          date: new Date(),
-          data: allContents
-            .sort((a, b) => a.LastModified.getTime() - b.LastModified.getTime())
-            .map((obj) => obj.Key)
-            .filter(Boolean),
-        },
-      });
-  }
-
-  // Extract date-based sub-folders
-  const subFolders = [
-    ...new Set(
-      allContents
-        .sort((a, b) => a.LastModified.getTime() - b.LastModified.getTime())
-        .map((obj) => {
-          const parts = obj.Key.split("/");
-          return parts.length > 4 ? parts.slice(0, 4).join("/") : null;
-        })
-        .filter(Boolean)
-        .filter((x) => {
-          const date = getDateFromFileName(x);
-          return date instanceof Date && !isNaN(date.getTime());
-        })
-    ),
-  ];
-
-  // Process latest folders (current and previous day)
-  const latestFolder = Array.from(subFolders).pop();
-  const secondLatestFolder = Array.from(subFolders).slice(-2)[0];
-
-  if (secondLatestFolder) {
-    console.log("Processing second latest folder:", secondLatestFolder);
-    await pcfProcessFolder(secondLatestFolder, allContents, type, strapi);
-  }
-
-  if (latestFolder) {
-    console.log("Processing latest folder:", latestFolder);
-    await pcfProcessFolder(latestFolder, allContents, type, strapi);
+    await db.query(
+      `UPDATE daily_imports SET processed = false, updated_at = $1, notes = $2 WHERE document_id = $3`,
+      [new Date(), e.toString(), doc.document_id]
+    );
   }
 };
 
@@ -415,9 +484,8 @@ exports.handler = async (event) => {
     client = await pool.connect();
     await client.query("SELECT 1");
     console.log("Database connection successful");
-
-    const strapi = createMockStrapi(client);
-    await readPcfFromS3(strapi);
+    const db = createDbConnection(client);
+    await readFilesFromS3(PCF_FOLDER_PATH, db, processPcf);
 
     return {
       statusCode: 200,
