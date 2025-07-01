@@ -152,7 +152,7 @@ const processLeverage = async (records, doc, db) => {
         }
 
         // check if the info list item exists
-        const infoItem = row.infoCard.infoList.find(
+        const infoItem = (row.infoCard.infoList || []).find(
           (x) =>
             x.label === "Current Portfolio Exposure" ||
             x.internalId === "current-portfolio-exposure"

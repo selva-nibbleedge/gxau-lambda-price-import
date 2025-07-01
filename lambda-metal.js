@@ -1,10 +1,4 @@
-const {
-  getDbPool,
-  createMockStrapi,
-  getDateFromFileName,
-  processFolder,
-  s3Client,
-} = require("./shared");
+const { getDbPool, createDbConnection, readFilesFromS3 } = require("./shared");
 
 // S3 folder path for gxmetals data
 const METAL_FOLDER_PATH = "gxaustralia/inbound/gxmetals/";
@@ -16,173 +10,138 @@ const METAL_FOLDER_PATH = "gxaustralia/inbound/gxmetals/";
  * @param {Array} records - Records from CSV
  * @param {Object} doc - Daily import document record
  * @param {String} uploadedFile - Uploaded file URL
- * @param {Object} strapi - Mock Strapi instance
+ * @param {Object} db - Database connection
  */
-const processMetal = async (records, doc, uploadedFile, strapi) => {
+const processMetal = async (records, doc, uploadedFile, db) => {
   try {
-    let goldProduct;
+    let goldProducts;
     if (doc.file.toLowerCase().includes("gxis")) {
-      goldProduct = await strapi.documents("api::product.product").findFirst({
-        filters: { ticker: { $eqi: "GHLD" } },
-        populate: { documents: { populate: { files: { populate: "*" } } } },
-      });
+      goldProducts = (
+        await db.query(
+          `SELECT * FROM products WHERE LOWER(ticker) = LOWER($1)`,
+          ["GHLD"]
+        )
+      ).rows;
     } else {
-      goldProduct = await strapi.documents("api::product.product").findFirst({
-        filters: { ticker: { $eqi: "GXLD" } },
-        populate: { documents: { populate: { files: { populate: "*" } } } },
-      });
+      goldProducts = (
+        await db.query(
+          `SELECT * FROM products WHERE LOWER(ticker) = LOWER($1)`,
+          ["GXLD"]
+        )
+      ).rows;
     }
 
-    if (!goldProduct) {
+    if (!goldProducts || goldProducts.length === 0) {
       throw new Error("No gold product found");
     }
 
-    const newDocuments = goldProduct.documents
-      ? Object.assign(
-          { __component: "component.fund-downloads" },
-          goldProduct.documents
-        )
-      : {
-          __component: "component.fund-downloads",
-          showExpandButton: false,
-          itemsBeforeExpand: 10,
-          files: [],
-        };
+    const fundDownloads = (
+      await db.query(
+        `SELECT
+        p.id as product_id,
+        p.ticker,
+        (
+          SELECT json_build_object(
+            'id', ccfd.id,
+          'show_expand_button', ccfd.show_expand_button,
+          'items_before_expand', ccfd.items_before_expand,
+            'files', COALESCE(
+              (SELECT json_agg(
+                json_build_object(
+                  'id', ccf.id,
+                  'name', ccf.name,
+                  'date', ccf.date,
+                  'url', ccf.url
+                ) ORDER BY ccfdc.order
+              )
+              FROM components_component_fund_downloads_cmps ccfdc
+              INNER JOIN components_component_files ccf ON ccfdc.cmp_id = ccf.id
+              WHERE ccfdc.entity_id = ccfd.id
+                AND ccfdc.component_type = 'component.file'
+              ), '[]'::json
+            )
+          )
+          FROM products_cmps pc
+          JOIN components_component_fund_downloads ccfd ON pc.cmp_id = ccfd.id
+          WHERE pc.entity_id = p.id
+            AND pc.component_type = 'component.fund-downloads'
+            AND pc.field = 'documents'
+          LIMIT 1
+        ) as documents
+        FROM products p
+        WHERE p.id IN (${goldProducts.map((x) => x.id).join(",")})
+        ORDER BY p.id;`
+      )
+    ).rows;
 
-    const goldFile = newDocuments.files?.find((x) => x.name === "Bar List");
-    if (!goldFile) {
-      if (!newDocuments.files) newDocuments.files = [];
-      newDocuments.files.push({
-        __component: "component.file",
-        name: "Bar List",
-        date: new Date(),
-        url: uploadedFile,
-      });
-    } else {
-      goldFile.date = new Date();
-      goldFile.url = uploadedFile;
+    for (const fundDownload of fundDownloads) {
+      console.log("fundDownload", fundDownload);
+      let documents = fundDownload.documents;
+      if (!documents) {
+        // create a new fund download
+        const newFundDownload = (
+          await db.query(
+            `INSERT INTO components_component_fund_downloads (show_expand_button, items_before_expand) VALUES ($1, $2) RETURNING *`,
+            [false, 10]
+          )
+        ).rows[0];
+
+        // add the fund download to the product
+        await db.query(
+          `INSERT INTO products_cmps (entity_id, component_type, field, cmp_id) VALUES ($1, $2, $3, $4)`,
+          [
+            fundDownload.product_id,
+            "component.fund-downloads",
+            "documents",
+            newFundDownload.id,
+          ]
+        );
+        documents = newFundDownload;
+      }
+
+      const goldFile = (documents.files || []).find(
+        (x) => x.name === "Bar List"
+      );
+      if (!goldFile) {
+        // create a new file
+        const newFile = (
+          await db.query(
+            `INSERT INTO components_component_files (name, date, url) VALUES ($1, $2, $3) RETURNING *`,
+            ["Bar List", new Date(), uploadedFile]
+          )
+        ).rows[0];
+
+        // add the file to the fund download
+        await db.query(
+          `INSERT INTO components_component_fund_downloads_cmps (entity_id, component_type, field, cmp_id) VALUES ($1, $2, $3, $4)`,
+          [documents.id, "component.file", "files", newFile.id]
+        );
+
+        documents.files.push(newFile);
+      } else {
+        // update the file
+        await db.query(
+          `UPDATE components_component_files SET date = $1, url = $2 WHERE id = $3`,
+          [new Date(), uploadedFile, goldFile.id]
+        );
+      }
+
+      await db.query(`UPDATE products SET updated_at = $1 WHERE id = $2`, [
+        new Date(),
+        fundDownload.product_id,
+      ]);
     }
-    await strapi.documents("api::product.product").update({
-      documentId: goldProduct.documentId,
-      data: { documents: newDocuments },
-    });
 
-    await strapi.documents("api::daily-import.daily-import").update({
-      documentId: doc.documentId,
-      data: { processed: true },
-    });
+    await db.query(
+      `UPDATE daily_imports SET processed = true, updated_at = $1 WHERE document_id = $2`,
+      [new Date(), doc.document_id]
+    );
   } catch (e) {
     console.error("Error in processMetal:", e);
-    await strapi.documents("api::daily-import.daily-import").update({
-      documentId: doc.documentId,
-      data: { notes: e.toString(), processed: false },
-    });
-  }
-};
-
-/**
- * Custom readFilesFromS3 function specifically for metal
- */
-const readMetalFromS3 = async (strapi) => {
-  // Create a custom processFolder wrapper that uses our metal processor
-  const metalProcessFolder = async (folder, allContents, type, strapi) => {
-    // For metal data (gxmetals), we need to upload files to media
-    await processFolder(folder, allContents, type, strapi, processMetal);
-  };
-
-  const prefix = METAL_FOLDER_PATH;
-  const type = prefix.split("/").length >= 3 ? prefix.split("/")[2] : null;
-  if (!type) throw new Error(`Prefix is not valid: ${prefix}`);
-
-  // S3 file listing with pagination
-  const params = { Bucket: "globalx-sftp-data", Prefix: prefix };
-  let allContents = [];
-  let continuationToken = undefined;
-
-  do {
-    const data = await s3Client
-      .listObjectsV2({
-        ...params,
-        ContinuationToken: continuationToken,
-      })
-      .promise();
-    allContents.push(...(data.Contents || []));
-    continuationToken = data.NextContinuationToken;
-  } while (continuationToken);
-
-  // Create or update file list record
-  let listRecord = await strapi
-    .documents("api::daily-import.daily-import")
-    .findFirst({
-      filters: {
-        type: { $eq: type },
-        date: {
-          $gte: new Date(new Date().setHours(0, 0, 0, 0)),
-          $lt: new Date(new Date().setHours(24, 0, 0, 0)),
-        },
-        file: { $eq: null },
-      },
-    });
-
-  if (!listRecord) {
-    listRecord = await strapi
-      .documents("api::daily-import.daily-import")
-      .create({
-        data: {
-          type: type,
-          date: new Date(),
-          notes: "File list",
-          data: allContents
-            .sort((a, b) => a.LastModified.getTime() - b.LastModified.getTime())
-            .map((obj) => obj.Key)
-            .filter(Boolean),
-          processed: false,
-        },
-      });
-  } else {
-    listRecord = await strapi
-      .documents("api::daily-import.daily-import")
-      .update({
-        documentId: listRecord.documentId,
-        data: {
-          date: new Date(),
-          data: allContents
-            .sort((a, b) => a.LastModified.getTime() - b.LastModified.getTime())
-            .map((obj) => obj.Key)
-            .filter(Boolean),
-        },
-      });
-  }
-
-  // Extract date-based sub-folders
-  const subFolders = [
-    ...new Set(
-      allContents
-        .sort((a, b) => a.LastModified.getTime() - b.LastModified.getTime())
-        .map((obj) => {
-          const parts = obj.Key.split("/");
-          return parts.length > 4 ? parts.slice(0, 4).join("/") : null;
-        })
-        .filter(Boolean)
-        .filter((x) => {
-          const date = getDateFromFileName(x);
-          return date instanceof Date && !isNaN(date.getTime());
-        })
-    ),
-  ];
-
-  // Process latest folders (current and previous day)
-  const latestFolder = Array.from(subFolders).pop();
-  const secondLatestFolder = Array.from(subFolders).slice(-2)[0];
-
-  if (secondLatestFolder) {
-    console.log("Processing second latest folder:", secondLatestFolder);
-    await metalProcessFolder(secondLatestFolder, allContents, type, strapi);
-  }
-
-  if (latestFolder) {
-    console.log("Processing latest folder:", latestFolder);
-    await metalProcessFolder(latestFolder, allContents, type, strapi);
+    await db.query(
+      `UPDATE daily_imports SET processed = false, updated_at = $1, notes = $2 WHERE document_id = $3`,
+      [new Date(), e.toString(), doc.document_id]
+    );
   }
 };
 
@@ -198,9 +157,8 @@ exports.handler = async (event) => {
     client = await pool.connect();
     await client.query("SELECT 1");
     console.log("Database connection successful");
-
-    const strapi = createMockStrapi(client);
-    await readMetalFromS3(strapi);
+    const db = createDbConnection(client);
+    await readFilesFromS3(METAL_FOLDER_PATH, db, processMetal);
 
     return {
       statusCode: 200,

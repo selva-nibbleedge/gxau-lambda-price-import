@@ -184,7 +184,7 @@ const processMetrics = async (record, doc, db) => {
       }
 
       // for each info list item, update the text value with the metric
-      const infoItemsToUpdate = row.infoCard.infoList.filter((x) =>
+      const infoItemsToUpdate = (row.infoCard.infoList || []).filter((x) =>
         Object.keys(metrics).includes(x.label)
       );
       for (const item of infoItemsToUpdate) {
@@ -227,7 +227,7 @@ const processMetrics = async (record, doc, db) => {
       }
 
       // remove the info list items that are no longer in the metrics
-      const infoItemsToRemove = row.infoCard.infoList.filter(
+      const infoItemsToRemove = (row.infoCard.infoList || []).filter(
         (x) =>
           !Object.keys(metrics).includes(x.label) &&
           x.label.toLowerCase() !== "date"
@@ -245,7 +245,7 @@ const processMetrics = async (record, doc, db) => {
 
       const infoItemsToAdd = Object.keys(metrics).filter(
         (x) =>
-          !row.infoCard.infoList.find((y) => y.label === x) &&
+          !(row.infoCard.infoList || []).find((y) => y.label === x) &&
           x.toLowerCase() !== "date"
       );
 
