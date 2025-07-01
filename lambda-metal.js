@@ -50,7 +50,6 @@ const processMetal = async (records, doc, uploadedFile, strapi) => {
         };
 
     const goldFile = newDocuments.files?.find((x) => x.name === "Bar List");
-
     if (!goldFile) {
       if (!newDocuments.files) newDocuments.files = [];
       newDocuments.files.push({
@@ -63,7 +62,6 @@ const processMetal = async (records, doc, uploadedFile, strapi) => {
       goldFile.date = new Date();
       goldFile.url = uploadedFile;
     }
-
     await strapi.documents("api::product.product").update({
       documentId: goldProduct.documentId,
       data: { documents: newDocuments },

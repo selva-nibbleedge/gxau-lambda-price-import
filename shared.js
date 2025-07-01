@@ -263,6 +263,7 @@ class ComponentManager {
    * 4. Create component links with proper ordering
    */
   async processComponents(componentData, parentTable, parentId) {
+    console.log("processComponents", componentData, parentTable, parentId);
     for (const [field, value] of Object.entries(componentData)) {
       if (field === "__component") continue;
 
@@ -278,7 +279,8 @@ class ComponentManager {
             // Create/update the component record
             const componentId = await this.upsertComponent(
               item.__component,
-              item
+              item,
+              !item.id ? null : item.id
             );
 
             // Extract nested components from this component
@@ -307,7 +309,8 @@ class ComponentManager {
           // Handle single component
           const componentId = await this.upsertComponent(
             value.__component,
-            value
+            value,
+            !value.id ? null : value.id
           );
 
           // Extract nested components
@@ -544,7 +547,7 @@ const createMockStrapi = (client) => {
           const { documentId, data } = options;
 
           try {
-            // Get existing record ID
+            // Get existing record IDs
             const existingResult = await client.query(
               `SELECT id FROM ${tableName} WHERE document_id = $1`,
               [documentId]
@@ -552,7 +555,9 @@ const createMockStrapi = (client) => {
             if (existingResult.rows.length === 0) {
               throw new Error(`Record not found: ${documentId}`);
             }
-            const recordId = existingResult.rows[0].id;
+
+            // For products table, handle multiple records with same document_id
+            const recordIds = existingResult.rows.map((row) => row.id);
 
             // Separate component fields from regular fields
             const regularFields = {};
@@ -571,7 +576,7 @@ const createMockStrapi = (client) => {
               }
             }
 
-            // Update main record if there are regular fields
+            // Update main record(s) if there are regular fields
             if (Object.keys(regularFields).length > 0) {
               const columns = Object.keys(regularFields);
               const values = Object.values(regularFields).map((value) => {
@@ -609,22 +614,27 @@ const createMockStrapi = (client) => {
                 );
               }
 
-              await client.query(
-                `UPDATE ${tableName} SET ${setClause}, ${timestampClause} WHERE id = $1`,
-                [recordId, ...values]
-              );
+              // For products table specifically, update all records with same document_id
+              if (recordIds.length > 1) {
+                await client.query(
+                  `UPDATE ${tableName} SET ${setClause}, ${timestampClause} WHERE document_id = $1`,
+                  [documentId, ...values]
+                );
+              }
             }
 
-            // Process components
+            // Process components (only for the primary record to avoid duplicates)
             if (Object.keys(componentFields).length > 0) {
-              await componentManager.processComponents(
-                componentFields,
-                tableName,
-                recordId
-              );
+              for (const recordId of recordIds) {
+                await componentManager.processComponents(
+                  componentFields,
+                  tableName,
+                  recordId
+                );
+              }
             }
 
-            return { id: recordId, documentId, ...data };
+            return { id: recordIds[0], documentId, ...data };
           } catch (error) {
             console.error(`Error updating record in ${tableName}:`, error);
             throw error;

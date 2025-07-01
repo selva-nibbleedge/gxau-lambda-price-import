@@ -563,7 +563,7 @@ const createMockStrapi = (client) => {
           const { documentId, data } = options;
 
           try {
-            // Get existing record ID
+            // Get existing record IDs
             const existingResult = await client.query(
               `SELECT id FROM ${tableName} WHERE document_id = $1`,
               [documentId]
@@ -571,7 +571,10 @@ const createMockStrapi = (client) => {
             if (existingResult.rows.length === 0) {
               throw new Error(`Record not found: ${documentId}`);
             }
-            const recordId = existingResult.rows[0].id;
+
+            // For products table, handle multiple records with same document_id
+            const recordIds = existingResult.rows.map((row) => row.id);
+            const primaryRecordId = recordIds[0]; // Use first record for component operations
 
             // Separate component fields from regular fields
             const regularFields = {};
@@ -590,7 +593,7 @@ const createMockStrapi = (client) => {
               }
             }
 
-            // Update main record if there are regular fields
+            // Update main record(s) if there are regular fields
             if (Object.keys(regularFields).length > 0) {
               const columns = Object.keys(regularFields);
               const values = Object.values(regularFields).map((value) => {
@@ -628,22 +631,31 @@ const createMockStrapi = (client) => {
                 );
               }
 
-              await client.query(
-                `UPDATE ${tableName} SET ${setClause}, ${timestampClause} WHERE id = $1`,
-                [recordId, ...values]
-              );
+              // For products table specifically, update all records with same document_id
+              if (tableName === "products") {
+                await client.query(
+                  `UPDATE ${tableName} SET ${setClause}, ${timestampClause} WHERE document_id = $1`,
+                  [documentId, ...values]
+                );
+              } else {
+                // For other tables, update only the first record (existing behavior)
+                await client.query(
+                  `UPDATE ${tableName} SET ${setClause}, ${timestampClause} WHERE id = $1`,
+                  [primaryRecordId, ...values]
+                );
+              }
             }
 
-            // Process components
+            // Process components (only for the primary record to avoid duplicates)
             if (Object.keys(componentFields).length > 0) {
               await componentManager.processComponents(
                 componentFields,
                 tableName,
-                recordId
+                primaryRecordId
               );
             }
 
-            return { id: recordId, documentId, ...data };
+            return { id: primaryRecordId, documentId, ...data };
           } catch (error) {
             console.error(`Error updating record in ${tableName}:`, error);
             throw error;
