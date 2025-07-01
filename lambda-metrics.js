@@ -3,7 +3,7 @@ const {
   createDbConnection,
   readFilesFromS3,
   getDateFromFileName,
-} = require("./index");
+} = require("./shared");
 
 // S3 folder path for metrics data
 const METRICS_FOLDER_PATH = "gxaustralia/inbound/metrics/";
@@ -40,10 +40,12 @@ const processMetrics = async (record, doc, db) => {
     console.log(`Processing metrics for ${ticker} dated ${date}`);
 
     // Find the product with component population (can be draft or published)
-    const product = await db.query(
-      `SELECT * FROM products WHERE LOWER(ticker) = LOWER($1) LIMIT 1`,
-      [ticker]
-    );
+    const product = (
+      await db.query(
+        `SELECT * FROM products WHERE LOWER(ticker) = LOWER($1) LIMIT 1`,
+        [ticker]
+      )
+    ).rows[0];
 
     if (!product) {
       throw new Error(
@@ -52,8 +54,9 @@ const processMetrics = async (record, doc, db) => {
     }
 
     // Find the portfolio characteristics info card
-    let portfolioCharacteristics = await db.query(
-      `SELECT 
+    let portfolioCharacteristics = (
+      await db.query(
+        `SELECT 
         p.id as product_id,
         p.ticker,
         CASE 
@@ -101,8 +104,9 @@ const processMetrics = async (record, doc, db) => {
         AND (ilc.heading = 'Portfolio Characteristics' OR ilc.internal_id = 'portfolio-characteristics')
       WHERE p.document_id = $1
       ORDER BY p.id, csfoc.order;`,
-      [product.document_id]
-    );
+        [product.document_id]
+      )
+    ).rows;
 
     for (const row of portfolioCharacteristics) {
       console.log("product", row);
@@ -116,10 +120,12 @@ const processMetrics = async (record, doc, db) => {
         let fundOverview = row.fundOverview;
         if (!fundOverview) {
           // create a new fund overview
-          fundOverview = await db.query(
-            `INSERT INTO components_section_fund_overviews (content) VALUES ($1) RETURNING *`,
-            [""]
-          );
+          fundOverview = (
+            await db.query(
+              `INSERT INTO components_section_fund_overviews (content) VALUES ($1) RETURNING *`,
+              [""]
+            )
+          ).rows[0];
 
           // add the fund overview to the product
           await db.query(
@@ -134,20 +140,22 @@ const processMetrics = async (record, doc, db) => {
         }
 
         // create a new info card
-        const infoCard = await db.query(
-          `INSERT INTO components_component_info_list_cards (internal_id, heading, sub_heading) VALUES ($1, $2, $3) RETURNING *`,
-          [
-            "portfolio-characteristics",
-            "Portfolio Characteristics",
-            "Data as of " +
-              date.toLocaleDateString("en-AU", {
-                day: "numeric",
-                month: "short",
-                year: "numeric",
-              }),
-            [],
-          ]
-        );
+        const infoCard = (
+          await db.query(
+            `INSERT INTO components_component_info_list_cards (internal_id, heading, sub_heading) VALUES ($1, $2, $3) RETURNING *`,
+            [
+              "portfolio-characteristics",
+              "Portfolio Characteristics",
+              "Data as of " +
+                date.toLocaleDateString("en-AU", {
+                  day: "numeric",
+                  month: "short",
+                  year: "numeric",
+                }),
+              [],
+            ]
+          )
+        ).rows[0];
 
         // add the info card to the fund overview
         await db.query(
@@ -250,14 +258,16 @@ const processMetrics = async (record, doc, db) => {
           x.toLowerCase().replace(" ", "-"),
         ]);
 
-        const newInfoItems = await db.query(
-          `INSERT INTO components_component_info_list_items (label, value_type, text_value, internal_id) 
+        const newInfoItems = (
+          await db.query(
+            `INSERT INTO components_component_info_list_items (label, value_type, text_value, internal_id) 
            VALUES ${infoItemValues} RETURNING id`,
-          infoItemParams
-        );
+            infoItemParams
+          )
+        ).rows;
 
         // add the info list items to the info card using VALUES clause
-        const linkValues = newInfoItems.rows
+        const linkValues = newInfoItems
           .map(
             (item, index) =>
               `($${index * 5 + 1}, $${index * 5 + 2}, $${index * 5 + 3}, $${
@@ -266,7 +276,7 @@ const processMetrics = async (record, doc, db) => {
           )
           .join(", ");
 
-        const linkParams = newInfoItems.rows.flatMap((item, index) => [
+        const linkParams = newInfoItems.flatMap((item, index) => [
           row.infoCard.id,
           "component.info-list-item",
           "infoList",
@@ -320,7 +330,7 @@ exports.handler = async (event) => {
     return {
       statusCode: 200,
       body: JSON.stringify({
-        message: "Price data import completed successfully",
+        message: "Metrics data import completed successfully",
       }),
     };
   } catch (error) {

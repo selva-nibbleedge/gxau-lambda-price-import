@@ -1,11 +1,9 @@
 const {
   getDbPool,
-  createMockStrapi,
-  getDateFromFileName,
+  createDbConnection,
+  readFilesFromS3,
   parseAsDate,
   safeParseFloat,
-  processFolder,
-  s3Client,
 } = require("./shared");
 
 // S3 folder path for distribution data
@@ -18,19 +16,13 @@ const DISTRIBUTION_FOLDER_PATH = "gxaustralia/inbound/distribution/";
  *
  * @param {Array} records - Records from CSV
  * @param {Object} doc - Daily import document record
- * @param {Object} uploadedFile - Uploaded file URL (not used for distribution)
- * @param {Object} strapi - Mock Strapi instance
+ * @param {Object} db - Database connection
  */
-const processDistribution = async (records, doc, uploadedFile, strapi) => {
+const processDistribution = async (records, doc, db) => {
   try {
+    const distributionRecords = [];
     for (const record of records) {
       if (!record.fundid) continue;
-
-      const product = await strapi.documents("api::product.product").findFirst({
-        filters: { ticker: { $eqi: record.fundid } },
-      });
-
-      if (!product) continue;
 
       const distributionData = {
         announce_date: parseAsDate(record.announcedate),
@@ -40,179 +32,104 @@ const processDistribution = async (records, doc, uploadedFile, strapi) => {
         net_amount: safeParseFloat(record.netamount),
         franking_level: safeParseFloat(record.frankinglevel),
         type: record.type,
+        ticker: record.fundid,
       };
 
-      // Check if distribution record already exists
-      const existingDistribution = await strapi.client.query(
-        `SELECT pd.* FROM product_distributions pd
-         JOIN product_distributions_product_lnk pdpl ON pd.id = pdpl.product_distribution_id
-         WHERE pdpl.product_id = $1 AND pd.announce_date = $2`,
-        [product.id, parseAsDate(record.announcedate)]
-      );
-
-      if (existingDistribution.rows.length > 0) {
-        // Update existing distribution
-        const distributionId = existingDistribution.rows[0].id;
-        const columns = Object.keys(distributionData);
-        const values = Object.values(distributionData);
-        const setClause = columns
-          .map((col, idx) => `${col} = $${idx + 2}`)
-          .join(", ");
-
-        await strapi.client.query(
-          `UPDATE product_distributions SET ${setClause}, updated_at = NOW() WHERE id = $1`,
-          [distributionId, ...values]
-        );
-      } else {
-        // Create new distribution record
-        const documentId = strapi.componentManager.generateUuid();
-        const columns = Object.keys(distributionData);
-        const values = Object.values(distributionData);
-        const placeholders = columns.map((_, idx) => `$${idx + 2}`).join(", ");
-
-        const insertResult = await strapi.client.query(
-          `INSERT INTO product_distributions (document_id, ${columns.join(
-            ", "
-          )}, created_at, updated_at) 
-           VALUES ($1, ${placeholders}, NOW(), NOW()) RETURNING id`,
-          [documentId, ...values]
-        );
-
-        const distributionId = insertResult.rows[0].id;
-
-        // Create linking record
-        await strapi.client.query(
-          `INSERT INTO product_distributions_product_lnk (product_distribution_id, product_id) VALUES ($1, $2)`,
-          [distributionId, product.id]
-        );
-      }
+      distributionRecords.push(distributionData);
     }
 
-    await strapi.documents("api::daily-import.daily-import").update({
-      documentId: doc.documentId,
-      data: { processed: true },
-    });
+    if (distributionRecords.length > 0) {
+      // Bulk upsert query with linking tables
+      const query = `
+        WITH existing_distributions AS (
+          SELECT pd.id, pd.ex_date, p.ticker
+          FROM product_distributions pd
+          JOIN product_distributions_product_lnks pdpl ON pd.id = pdpl.product_distribution_id
+          JOIN products p ON pdpl.product_id = p.id
+        ),
+        inserted_distributions AS (
+          INSERT INTO product_distributions (
+            document_id, announce_date, ex_date, record_date, pay_date, 
+            net_amount, franking_level, type, created_at, updated_at, published_at
+          )
+          SELECT 
+            gen_random_uuid(), x.announce_date, x.ex_date, x.record_date, x.pay_date,
+            x.net_amount, x.franking_level, x.type, NOW(), NOW(), NOW()
+          FROM jsonb_to_recordset('${JSON.stringify(
+            distributionRecords
+          ).replace(/'/g, "''")}') AS x(
+            announce_date timestamp,
+            ex_date timestamp,
+            record_date timestamp,
+            pay_date timestamp,
+            net_amount float,
+            franking_level float,
+            type text,
+            ticker text
+          )
+          WHERE NOT EXISTS (
+            SELECT 1 FROM existing_distributions ed 
+            JOIN products p ON LOWER(p.ticker) = LOWER(ed.ticker)
+            WHERE ed.ex_date = x.ex_date AND LOWER(p.ticker) = LOWER(x.ticker)
+          )
+          RETURNING id, x.ticker
+        ),
+        updated_distributions AS (
+          UPDATE product_distributions pd
+          SET
+            announce_date = x.announce_date,
+            record_date = x.record_date,
+            pay_date = x.pay_date,
+            net_amount = x.net_amount,
+            franking_level = x.franking_level,
+            type = x.type,
+            updated_at = NOW()
+          FROM jsonb_to_recordset('${JSON.stringify(
+            distributionRecords
+          ).replace(/'/g, "''")}') AS x(
+            announce_date timestamp,
+            ex_date timestamp,
+            record_date timestamp,
+            pay_date timestamp,
+            net_amount float,
+            franking_level float,
+            type text,
+            ticker text
+          )
+          WHERE pd.id IN (
+            SELECT ed.id FROM existing_distributions ed 
+            JOIN products p ON LOWER(p.ticker) = LOWER(ed.ticker)
+            WHERE ed.ex_date = x.ex_date AND LOWER(p.ticker) = LOWER(x.ticker)
+          )
+          RETURNING id, x.ticker
+        )
+        INSERT INTO product_distributions_product_lnks (product_distribution_id, product_id)
+        SELECT id, p.id
+        FROM (
+          SELECT id, ticker FROM inserted_distributions
+          UNION
+          SELECT id, ticker FROM updated_distributions
+        ) combined_distributions
+        JOIN products p ON LOWER(p.ticker) = LOWER(combined_distributions.ticker)
+        ON CONFLICT (product_distribution_id, product_id) DO NOTHING
+      `;
+
+      await db.query(query);
+      console.log(
+        `Bulk upsert of ${distributionRecords.length} distribution records completed`
+      );
+    }
+
+    await db.query(
+      `UPDATE daily_imports SET processed = true, updated_at = $1 WHERE document_id = $2`,
+      [new Date(), doc.document_id]
+    );
   } catch (e) {
     console.error("Error in processDistribution:", e);
-    await strapi.documents("api::daily-import.daily-import").update({
-      documentId: doc.documentId,
-      data: { notes: e.toString(), processed: false },
-    });
-  }
-};
-
-/**
- * Custom readFilesFromS3 function specifically for distribution
- */
-const readDistributionFromS3 = async (strapi) => {
-  // Create a custom processFolder wrapper that uses our distribution processor
-  const distributionProcessFolder = async (
-    folder,
-    allContents,
-    type,
-    strapi
-  ) => {
-    await processFolder(folder, allContents, type, strapi, processDistribution);
-  };
-
-  const prefix = DISTRIBUTION_FOLDER_PATH;
-  const type = prefix.split("/").length >= 3 ? prefix.split("/")[2] : null;
-  if (!type) throw new Error(`Prefix is not valid: ${prefix}`);
-
-  // S3 file listing with pagination
-  const params = { Bucket: "globalx-sftp-data", Prefix: prefix };
-  let allContents = [];
-  let continuationToken = undefined;
-
-  do {
-    const data = await s3Client
-      .listObjectsV2({
-        ...params,
-        ContinuationToken: continuationToken,
-      })
-      .promise();
-    allContents.push(...(data.Contents || []));
-    continuationToken = data.NextContinuationToken;
-  } while (continuationToken);
-
-  // Create or update file list record
-  let listRecord = await strapi
-    .documents("api::daily-import.daily-import")
-    .findFirst({
-      filters: {
-        type: { $eq: type },
-        date: {
-          $gte: new Date(new Date().setHours(0, 0, 0, 0)),
-          $lt: new Date(new Date().setHours(24, 0, 0, 0)),
-        },
-        file: { $eq: null },
-      },
-    });
-
-  if (!listRecord) {
-    listRecord = await strapi
-      .documents("api::daily-import.daily-import")
-      .create({
-        data: {
-          type: type,
-          date: new Date(),
-          notes: "File list",
-          data: allContents
-            .sort((a, b) => a.LastModified.getTime() - b.LastModified.getTime())
-            .map((obj) => obj.Key)
-            .filter(Boolean),
-          processed: false,
-        },
-      });
-  } else {
-    listRecord = await strapi
-      .documents("api::daily-import.daily-import")
-      .update({
-        documentId: listRecord.documentId,
-        data: {
-          date: new Date(),
-          data: allContents
-            .sort((a, b) => a.LastModified.getTime() - b.LastModified.getTime())
-            .map((obj) => obj.Key)
-            .filter(Boolean),
-        },
-      });
-  }
-
-  // Extract date-based sub-folders
-  const subFolders = [
-    ...new Set(
-      allContents
-        .sort((a, b) => a.LastModified.getTime() - b.LastModified.getTime())
-        .map((obj) => {
-          const parts = obj.Key.split("/");
-          return parts.length > 4 ? parts.slice(0, 4).join("/") : null;
-        })
-        .filter(Boolean)
-        .filter((x) => {
-          const date = getDateFromFileName(x);
-          return date instanceof Date && !isNaN(date.getTime());
-        })
-    ),
-  ];
-
-  // Process latest folders (current and previous day)
-  const latestFolder = Array.from(subFolders).pop();
-  const secondLatestFolder = Array.from(subFolders).slice(-2)[0];
-
-  if (secondLatestFolder) {
-    console.log("Processing second latest folder:", secondLatestFolder);
-    await distributionProcessFolder(
-      secondLatestFolder,
-      allContents,
-      type,
-      strapi
+    await db.query(
+      `UPDATE daily_imports SET processed = false, notes = $1, updated_at = $2 WHERE document_id = $3`,
+      [e.toString(), new Date(), doc.document_id]
     );
-  }
-
-  if (latestFolder) {
-    console.log("Processing latest folder:", latestFolder);
-    await distributionProcessFolder(latestFolder, allContents, type, strapi);
   }
 };
 
@@ -228,9 +145,8 @@ exports.handler = async (event) => {
     client = await pool.connect();
     await client.query("SELECT 1");
     console.log("Database connection successful");
-
-    const strapi = createMockStrapi(client);
-    await readDistributionFromS3(strapi);
+    const db = createDbConnection(client);
+    await readFilesFromS3(DISTRIBUTION_FOLDER_PATH, db, processDistribution);
 
     return {
       statusCode: 200,

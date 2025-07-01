@@ -312,47 +312,57 @@ const readFilesFromS3 = async (prefix, db, processor) => {
     } while (continuationToken);
 
     // Create or update file list record
-    let listRecord = await db.query(
-      `SELECT * FROM daily_imports WHERE type = $1 AND date >= $2 AND date < $3 AND file IS NULL LIMIT 1`,
-      [
-        type,
-        new Date(new Date().setHours(0, 0, 0, 0)),
-        new Date(new Date().setHours(24, 0, 0, 0)),
-      ]
-    );
+    let listRecord = (
+      await db.query(
+        `SELECT * FROM daily_imports WHERE type = $1 AND date >= $2 AND date < $3 AND file IS NULL LIMIT 1`,
+        [
+          type,
+          new Date(new Date().setHours(0, 0, 0, 0)),
+          new Date(new Date().setHours(24, 0, 0, 0)),
+        ]
+      )
+    ).rows[0];
 
     if (!listRecord) {
-      listRecord = await db.query(
-        `INSERT INTO daily_imports (document_id, type, date, notes, data, processed, created_at, updated_at, published_at) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9) RETURNING *`,
-        [
-          generateUuid(),
-          type,
-          new Date(),
-          "File list",
-          allContents
-            .sort((a, b) => a.LastModified.getTime() - b.LastModified.getTime())
-            .map((obj) => obj.Key)
-            .filter(Boolean),
-          false,
-          new Date(),
-          new Date(),
-          new Date(),
-        ]
-      );
+      listRecord = (
+        await db.query(
+          `INSERT INTO daily_imports (document_id, type, date, notes, data, processed, created_at, updated_at, published_at) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9) RETURNING *`,
+          [
+            generateUuid(),
+            type,
+            new Date(),
+            "File list",
+            allContents
+              .sort(
+                (a, b) => a.LastModified.getTime() - b.LastModified.getTime()
+              )
+              .map((obj) => obj.Key)
+              .filter(Boolean),
+            false,
+            new Date(),
+            new Date(),
+            new Date(),
+          ]
+        )
+      ).rows[0];
     } else {
-      listRecord = await db.query(
-        `UPDATE daily_imports SET date = $1, data = $2, updated_at = $3, published_at = $4 WHERE document_id = $5 RETURNING *`,
-        [
-          new Date(new Date().setHours(0, 0, 0, 0)),
-          allContents
-            .sort((a, b) => a.LastModified.getTime() - b.LastModified.getTime())
-            .map((obj) => obj.Key)
-            .filter(Boolean),
-          listRecord.document_id,
-          new Date(),
-          new Date(),
-        ]
-      );
+      listRecord = (
+        await db.query(
+          `UPDATE daily_imports SET date = $1, data = $2, updated_at = $3, published_at = $4 WHERE document_id = $5 RETURNING *`,
+          [
+            new Date(new Date().setHours(0, 0, 0, 0)),
+            allContents
+              .sort(
+                (a, b) => a.LastModified.getTime() - b.LastModified.getTime()
+              )
+              .map((obj) => obj.Key)
+              .filter(Boolean),
+            listRecord.document_id,
+            new Date(),
+            new Date(),
+          ]
+        )
+      ).rows[0];
     }
 
     // Extract date-based sub-folders
@@ -424,25 +434,28 @@ const processFolder = async (folder, allContents, type, db, processor) => {
     for (const file of csvFiles) {
       console.log("Processing file:", file.Key);
 
-      let dataRecord = await db.query(
-        `SELECT * FROM daily_imports WHERE file = $1 LIMIT 1`,
-        [file.Key]
-      );
+      let dataRecord = (
+        await db.query(`SELECT * FROM daily_imports WHERE file = $1 LIMIT 1`, [
+          file.Key,
+        ])
+      ).rows[0];
 
       if (!dataRecord || !dataRecord.processed) {
         if (!dataRecord) {
-          dataRecord = await db.query(
-            `INSERT INTO daily_imports (document_id, file, type, date, created_at, updated_at, published_at) VALUES ($1, $2, $3, $4, $5, $6, $7) RETURNING *`,
-            [
-              generateUuid(),
-              file.Key,
-              type,
-              new Date(),
-              new Date(),
-              new Date(),
-              new Date(),
-            ]
-          );
+          dataRecord = (
+            await db.query(
+              `INSERT INTO daily_imports (document_id, file, type, date, created_at, updated_at, published_at) VALUES ($1, $2, $3, $4, $5, $6, $7) RETURNING *`,
+              [
+                generateUuid(),
+                file.Key,
+                type,
+                new Date(),
+                new Date(),
+                new Date(),
+                new Date(),
+              ]
+            )
+          ).rows[0];
         }
 
         const { records, uploadedFile } = await downloadCsv(
@@ -493,25 +506,28 @@ const processFolder = async (folder, allContents, type, db, processor) => {
         continue;
       }
 
-      let dataRecord = await db.query(
-        `SELECT * FROM daily_imports WHERE file = $1 LIMIT 1`,
-        [file.Key]
-      );
+      let dataRecord = (
+        await db.query(`SELECT * FROM daily_imports WHERE file = $1 LIMIT 1`, [
+          file.Key,
+        ])
+      ).rows[0];
 
       if (!dataRecord || !dataRecord.processed) {
         if (!dataRecord) {
-          dataRecord = await db.query(
-            `INSERT INTO daily_imports (document_id, file, type, date, created_at, updated_at, published_at) VALUES ($1, $2, $3, $4, $5, $6, $7) RETURNING *`,
-            [
-              generateUuid(),
-              file.Key,
-              type,
-              new Date(),
-              new Date(),
-              new Date(),
-              new Date(),
-            ]
-          );
+          dataRecord = (
+            await db.query(
+              `INSERT INTO daily_imports (document_id, file, type, date, created_at, updated_at, published_at) VALUES ($1, $2, $3, $4, $5, $6, $7) RETURNING *`,
+              [
+                generateUuid(),
+                file.Key,
+                type,
+                new Date(),
+                new Date(),
+                new Date(),
+                new Date(),
+              ]
+            )
+          ).rows[0];
         }
 
         let uploadedFile = "";
