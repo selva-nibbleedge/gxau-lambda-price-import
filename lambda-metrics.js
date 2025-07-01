@@ -182,6 +182,26 @@ const processMetrics = async (record, doc, db) => {
         row.infocard = infoCard;
         row.infocard.info_list = [];
         row.fundoverview = fundOverview;
+      } else {
+        // update the info card
+        await db.query(
+          `UPDATE components_component_info_list_cards SET sub_heading = $1 WHERE id = $2`,
+          [
+            "Data as of " +
+              (date
+                ? date.toLocaleDateString("en-AU", {
+                    day: "numeric",
+                    month: "short",
+                    year: "numeric",
+                  })
+                : new Date().toLocaleDateString("en-AU", {
+                    day: "numeric",
+                    month: "short",
+                    year: "numeric",
+                  })),
+            row.infocard.id,
+          ]
+        );
       }
 
       // for each info list item, update the text value with the metric
