@@ -129,7 +129,7 @@ const processPerformance = async (records, doc, db) => {
             JOIN products p ON LOWER(p.ticker) = LOWER(ep.ticker)
             WHERE ep.as_of_date = x.as_of_date AND LOWER(p.ticker) = LOWER(x.ticker)
           )
-          RETURNING id, x.ticker
+          RETURNING id, as_of_date
         ),
         updated_performances AS (
           UPDATE product_performances pp
@@ -211,16 +211,55 @@ const processPerformance = async (records, doc, db) => {
             JOIN products p ON LOWER(p.ticker) = LOWER(ep.ticker)
             WHERE ep.as_of_date = x.as_of_date AND LOWER(p.ticker) = LOWER(x.ticker)
           )
-          RETURNING id, x.ticker
+          RETURNING id, as_of_date
         )
         INSERT INTO product_performances_product_lnk (product_performance_id, product_id)
         SELECT id, p.id
         FROM (
-          SELECT id, ticker FROM inserted_performances
+          SELECT id, inserted_performances.as_of_date FROM inserted_performances
           UNION
-          SELECT id, ticker FROM updated_performances
+          SELECT id, updated_performances.as_of_date FROM updated_performances
         ) combined_performances
-        JOIN products p ON LOWER(p.ticker) = LOWER(combined_performances.ticker)
+          JOIN jsonb_to_recordset('${JSON.stringify(performanceRecords).replace(
+            /'/g,
+            "''"
+          )}') AS x(
+            as_of_date timestamp,
+            one_month float,
+            three_month float,
+            ytd float,
+            one_year float,
+            three_year float,
+            five_year float,
+            ten_year float,
+            inception float,
+            one_month_in float,
+            three_month_in float,
+            ytd_in float,
+            one_year_in float,
+            three_year_in float,
+            five_year_in float,
+            ten_year_in float,
+            inception_in float,
+            one_month_te float,
+            three_month_te float,
+            ytd_te float,
+            one_year_te float,
+            three_year_te float,
+            five_year_te float,
+            ten_year_te float,
+            inception_te float,
+            one_month_td float,
+            three_month_td float,
+            ytd_td float,
+            one_year_td float,
+            three_year_td float,
+            five_year_td float,
+            ten_year_td float,
+            inception_td float,
+            ticker text
+          ) ON combined_performances.as_of_date = x.as_of_date
+        JOIN products p ON LOWER(p.ticker) = LOWER(x.ticker)
         ON CONFLICT (product_performance_id, product_id) DO NOTHING
       `;
 

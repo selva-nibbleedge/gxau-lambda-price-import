@@ -68,11 +68,10 @@ const processDistribution = async (records, doc, db) => {
             ticker text
           )
           WHERE NOT EXISTS (
-            SELECT 1 FROM existing_distributions ed 
-            JOIN products p ON LOWER(p.ticker) = LOWER(ed.ticker)
-            WHERE ed.ex_date = x.ex_date AND LOWER(p.ticker) = LOWER(x.ticker)
+            SELECT 1 FROM existing_distributions ed
+            WHERE ed.ex_date = x.ex_date AND LOWER(ed.ticker) = LOWER(x.ticker)
           )
-          RETURNING id, x.ticker
+          RETURNING id, ex_date
         ),
         updated_distributions AS (
           UPDATE product_distributions pd
@@ -98,19 +97,31 @@ const processDistribution = async (records, doc, db) => {
           )
           WHERE pd.id IN (
             SELECT ed.id FROM existing_distributions ed 
-            JOIN products p ON LOWER(p.ticker) = LOWER(ed.ticker)
-            WHERE ed.ex_date = x.ex_date AND LOWER(p.ticker) = LOWER(x.ticker)
+            WHERE ed.ex_date = x.ex_date AND LOWER(ed.ticker) = LOWER(x.ticker)
           )
-          RETURNING id, x.ticker
+          RETURNING id, ex_date
         )
         INSERT INTO product_distributions_product_lnk (product_distribution_id, product_id)
         SELECT id, p.id
         FROM (
-          SELECT id, ticker FROM inserted_distributions
+          SELECT id, inserted_distributions.ex_date FROM inserted_distributions
           UNION
-          SELECT id, ticker FROM updated_distributions
+          SELECT id, updated_distributions.ex_date FROM updated_distributions
         ) combined_distributions
-        JOIN products p ON LOWER(p.ticker) = LOWER(combined_distributions.ticker)
+         JOIN jsonb_to_recordset('${JSON.stringify(distributionRecords).replace(
+           /'/g,
+           "''"
+         )}') AS x(
+          announce_date timestamp,
+          ex_date timestamp,
+          record_date timestamp,
+          pay_date timestamp,
+          net_amount float,
+          franking_level float,
+          type text,
+          ticker text
+        ) ON combined_distributions.ex_date = x.ex_date
+        JOIN products p ON LOWER(p.ticker) = LOWER(x.ticker)
         ON CONFLICT (product_distribution_id, product_id) DO NOTHING
       `;
 

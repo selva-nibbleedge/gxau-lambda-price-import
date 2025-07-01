@@ -65,7 +65,7 @@ const processFund = async (records, doc, db) => {
             JOIN products p ON LOWER(p.ticker) = LOWER(et.ticker)
             WHERE et.valuation_date = x.valuation_date AND LOWER(p.ticker) = LOWER(x.ticker)
           )
-          RETURNING id, x.ticker
+          RETURNING id, valuation_date
         ),
         updated_timeseries AS (
           UPDATE product_daily_timeserieses pdt
@@ -89,16 +89,26 @@ const processFund = async (records, doc, db) => {
             JOIN products p ON LOWER(p.ticker) = LOWER(et.ticker)
             WHERE et.valuation_date = x.valuation_date AND LOWER(p.ticker) = LOWER(x.ticker)
           )
-          RETURNING id, x.ticker
+          RETURNING id, valuation_date
         )
         INSERT INTO product_daily_timeserieses_product_lnk (product_daily_timeseries_id, product_id)
         SELECT id, p.id
         FROM (
-          SELECT id, ticker FROM inserted_timeseries
+          SELECT id, inserted_timeseries.valuation_date FROM inserted_timeseries
           UNION
-          SELECT id, ticker FROM updated_timeseries
+          SELECT id, updated_timeseries.valuation_date FROM updated_timeseries
         ) combined_timeseries
-        JOIN products p ON LOWER(p.ticker) = LOWER(combined_timeseries.ticker)
+        JOIN jsonb_to_recordset('${JSON.stringify(timeseriesRecords).replace(
+          /'/g,
+          "''"
+        )}') AS x(
+          valuation_date timestamp,
+          aum float,
+          nav float,
+          units integer,
+          ticker text
+        ) ON combined_timeseries.valuation_date = x.valuation_date
+        JOIN products p ON LOWER(p.ticker) = LOWER(x.ticker)
         ON CONFLICT (product_daily_timeseries_id, product_id) DO NOTHING
       `;
 
