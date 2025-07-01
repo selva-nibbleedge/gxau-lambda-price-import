@@ -120,8 +120,8 @@ const processMetrics = async (record, doc, db) => {
         );
       }
 
-      if (!row.infoCard) {
-        let fundOverview = row.fundOverview;
+      if (!row.infocard) {
+        let fundOverview = row.fundoverview;
         if (!fundOverview) {
           // create a new fund overview
           fundOverview = (
@@ -179,12 +179,13 @@ const processMetrics = async (record, doc, db) => {
           ]
         );
 
-        row.infoCard = infoCard;
-        row.fundOverview = fundOverview;
+        row.infocard = infoCard;
+        row.infocard.info_list = [];
+        row.fundoverview = fundOverview;
       }
 
       // for each info list item, update the text value with the metric
-      const infoItemsToUpdate = (row.infoCard.infoList || []).filter((x) =>
+      const infoItemsToUpdate = (row.infocard.info_list || []).filter((x) =>
         Object.keys(metrics).includes(x.label)
       );
       for (const item of infoItemsToUpdate) {
@@ -227,7 +228,7 @@ const processMetrics = async (record, doc, db) => {
       }
 
       // remove the info list items that are no longer in the metrics
-      const infoItemsToRemove = (row.infoCard.infoList || []).filter(
+      const infoItemsToRemove = (row.infocard.info_list || []).filter(
         (x) =>
           !Object.keys(metrics).includes(x.label) &&
           x.label.toLowerCase() !== "date"
@@ -245,7 +246,7 @@ const processMetrics = async (record, doc, db) => {
 
       const infoItemsToAdd = Object.keys(metrics).filter(
         (x) =>
-          !(row.infoCard.infoList || []).find((y) => y.label === x) &&
+          !(row.infocard.info_list || []).find((y) => y.label === x) &&
           x.toLowerCase() !== "date"
       );
 
@@ -287,7 +288,7 @@ const processMetrics = async (record, doc, db) => {
           .join(", ");
 
         const linkParams = newInfoItems.flatMap((item, index) => [
-          row.infoCard.id,
+          row.infocard.id,
           "component.info-list-item",
           "infoList",
           item.id,

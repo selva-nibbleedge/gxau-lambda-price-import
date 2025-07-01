@@ -312,6 +312,7 @@ const readFilesFromS3 = async (prefix, db, processor) => {
     } while (continuationToken);
 
     // Create or update file list record
+    console.log("Creating or updating file list record");
     let listRecord = (
       await db.query(
         `SELECT * FROM daily_imports WHERE type = $1 AND date >= $2 AND date < $3 AND file IS NULL LIMIT 1`,
@@ -324,6 +325,7 @@ const readFilesFromS3 = async (prefix, db, processor) => {
     ).rows[0];
 
     if (!listRecord) {
+      console.log("Creating file list record");
       listRecord = (
         await db.query(
           `INSERT INTO daily_imports (document_id, type, date, notes, data, processed, created_at, updated_at, published_at) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9) RETURNING *`,
@@ -332,12 +334,14 @@ const readFilesFromS3 = async (prefix, db, processor) => {
             type,
             new Date(),
             "File list",
-            allContents
-              .sort(
-                (a, b) => a.LastModified.getTime() - b.LastModified.getTime()
-              )
-              .map((obj) => obj.Key)
-              .filter(Boolean),
+            JSON.stringify(
+              allContents
+                .sort(
+                  (a, b) => a.LastModified.getTime() - b.LastModified.getTime()
+                )
+                .map((obj) => obj.Key)
+                .filter(Boolean)
+            ),
             false,
             new Date(),
             new Date(),
@@ -346,20 +350,23 @@ const readFilesFromS3 = async (prefix, db, processor) => {
         )
       ).rows[0];
     } else {
+      console.log("Updating file list record");
       listRecord = (
         await db.query(
           `UPDATE daily_imports SET date = $1, data = $2, updated_at = $3, published_at = $4 WHERE document_id = $5 RETURNING *`,
           [
             new Date(new Date().setHours(0, 0, 0, 0)),
-            allContents
-              .sort(
-                (a, b) => a.LastModified.getTime() - b.LastModified.getTime()
-              )
-              .map((obj) => obj.Key)
-              .filter(Boolean),
+            JSON.stringify(
+              allContents
+                .sort(
+                  (a, b) => a.LastModified.getTime() - b.LastModified.getTime()
+                )
+                .map((obj) => obj.Key)
+                .filter(Boolean)
+            ),
+            new Date(),
+            new Date(),
             listRecord.document_id,
-            new Date(),
-            new Date(),
           ]
         )
       ).rows[0];
@@ -465,10 +472,11 @@ const processFolder = async (folder, allContents, type, db, processor) => {
         );
 
         await db.query(
-          `UPDATE daily_imports SET data = $1, notes = $2 WHERE document_id = $3`,
+          `UPDATE daily_imports SET data = $1, notes = $2, updated_at = $3 WHERE document_id = $4`,
           [
-            JSON.parse(JSON.stringify(records, null, 2)),
+            JSON.stringify(records, null, 2),
             records.length === 0 ? "No records found in csv" : null,
+            new Date(),
             dataRecord.document_id,
           ]
         );
@@ -552,10 +560,11 @@ const processFolder = async (folder, allContents, type, db, processor) => {
         }
 
         await db.query(
-          `UPDATE daily_imports SET data = $1, notes = $2 WHERE document_id = $3`,
+          `UPDATE daily_imports SET data = $1, notes = $2, updated_at = $3 WHERE document_id = $4`,
           [
-            JSON.parse(JSON.stringify(records, null, 2)),
+            JSON.stringify(records, null, 2),
             records.length === 0 ? "No records found in csv" : null,
+            new Date(),
             dataRecord.document_id,
           ]
         );

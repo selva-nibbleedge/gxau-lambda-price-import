@@ -250,8 +250,8 @@ const processPcf = async (records, doc, uploadedFile, db) => {
             );
           }
 
-          if (!row.infoCard) {
-            let fundOverview = row.fundOverview;
+          if (!row.infocard) {
+            let fundOverview = row.fundoverview;
             if (!fundOverview) {
               // create a new fund overview
               fundOverview = (
@@ -293,8 +293,9 @@ const processPcf = async (records, doc, uploadedFile, db) => {
               ]
             );
 
-            row.infoCard = infoCard;
-            row.fundOverview = fundOverview;
+            row.infocard = infoCard;
+            row.infocard.info_list = [];
+            row.fundoverview = fundOverview;
           }
 
           if (ticker.toLowerCase() === "ebtc") {
@@ -303,7 +304,7 @@ const processPcf = async (records, doc, uploadedFile, db) => {
             );
             if (record) {
               // update the info list item
-              const infoItem = (row.infoCard.infoList || []).find(
+              const infoItem = (row.infocard.info_list || []).find(
                 (x) => x.label === "BTC"
               );
               if (infoItem) {
@@ -331,17 +332,17 @@ const processPcf = async (records, doc, uploadedFile, db) => {
                 await db.query(
                   `INSERT INTO components_component_info_list_cards_cmps (entity_id, component_type, field, cmp_id, order) VALUES ($1, $2, $3, $4, $5)`,
                   [
-                    row.infoCard.id,
+                    row.infocard.id,
                     "component.info-list-item",
                     "infoList",
                     newInfoItem.id,
-                    row.infoCard.infoList.length,
+                    row.infocard.info_list.length,
                   ]
                 );
               }
 
               // update the pcf
-              const pcf = (row.infoCard.infoList || []).find(
+              const pcf = (row.infocard.info_list || []).find(
                 (x) => x.label === "PCF"
               );
               if (pcf) {
@@ -378,7 +379,7 @@ const processPcf = async (records, doc, uploadedFile, db) => {
             );
             if (record) {
               // update the info list item
-              const infoItem = (row.infoCard.infoList || []).find(
+              const infoItem = (row.infocard.info_list || []).find(
                 (x) => x.label === "ETH"
               );
               if (infoItem) {
@@ -406,17 +407,17 @@ const processPcf = async (records, doc, uploadedFile, db) => {
                 await db.query(
                   `INSERT INTO components_component_info_list_cards_cmps (entity_id, component_type, field, cmp_id, order) VALUES ($1, $2, $3, $4, $5)`,
                   [
-                    row.infoCard.id,
+                    row.infocard.id,
                     "component.info-list-item",
                     "infoList",
                     newInfoItem.id,
-                    row.infoCard.infoList.length,
+                    row.infocard.info_list.length,
                   ]
                 );
               }
 
               // update the pcf
-              const pcf = (row.infoCard.infoList || []).find(
+              const pcf = (row.infocard.info_list || []).find(
                 (x) => x.label === "PCF"
               );
               if (pcf) {

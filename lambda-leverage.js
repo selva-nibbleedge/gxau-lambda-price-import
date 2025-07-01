@@ -92,9 +92,12 @@ const processLeverage = async (records, doc, db) => {
       ).rows;
 
       for (const row of exposure) {
-        if (!row.infoCard) {
-          let fundOverview = row.fundOverview;
+        console.log("row", row);
+        if (!row.infocard) {
+          let fundOverview = row.fundoverview;
+          console.log("fundOverview", fundOverview);
           if (!fundOverview) {
+            console.log("Creating new fund overview");
             // create a new fund overview
             fundOverview = (
               await db.query(
@@ -115,6 +118,7 @@ const processLeverage = async (records, doc, db) => {
             );
           }
 
+          console.log("Creating new info card");
           const infoCard = (
             await db.query(
               `INSERT INTO components_component_info_list_cards (internal_id, heading, sub_heading) VALUES ($1, $2, $3) RETURNING *`,
@@ -137,6 +141,7 @@ const processLeverage = async (records, doc, db) => {
             )
           ).rows[0];
 
+          console.log("Adding info card to fund overview");
           await db.query(
             `INSERT INTO components_section_fund_overviews_cmps (entity_id, component_type, field, cmp_id) VALUES ($1, $2, $3, $4)`,
             [
@@ -147,19 +152,22 @@ const processLeverage = async (records, doc, db) => {
             ]
           );
 
-          row.infoCard = infoCard;
-          row.fundOverview = fundOverview;
+          row.infocard = infoCard;
+          row.infocard.info_list = [];
+          row.fundoverview = fundOverview;
         }
 
         // check if the info list item exists
-        const infoItem = (row.infoCard.infoList || []).find(
+        const infoItem = (row.infocard.info_list || []).find(
           (x) =>
             x.label === "Current Portfolio Exposure" ||
             x.internalId === "current-portfolio-exposure"
         );
+        console.log("infoItem", infoItem);
 
         if (!infoItem) {
           // create a new info list item
+          console.log("Creating new info list item");
           const newInfoItem = (
             await db.query(
               `INSERT INTO components_component_info_list_items (label, value_type, text_value, internal_id) VALUES ($1, $2, $3, $4) RETURNING *`,
@@ -172,19 +180,21 @@ const processLeverage = async (records, doc, db) => {
             )
           ).rows[0];
 
+          console.log("Adding info list item to info card");
           await db.query(
             `INSERT INTO components_component_info_list_cards_cmps (entity_id, component_type, field, cmp_id) VALUES ($1, $2, $3, $4)`,
             [
-              row.infoCard.id,
+              row.infocard.id,
               "component.info-list-item",
               "infoList",
               newInfoItem.id,
             ]
           );
 
-          row.infoCard.infoList.push(newInfoItem);
+          row.infocard.info_list.push(newInfoItem);
         } else {
           // update the info list item with the new exposure
+          console.log("Updating info list item with new exposure");
           infoItem.textValue =
             (parseFloat(record["exposure"]) * 100).toFixed(2) + "%";
           await db.query(

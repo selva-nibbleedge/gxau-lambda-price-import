@@ -90,7 +90,7 @@ const processNavHistory = async (records, doc, uploadedFile, db) => {
       }
 
       if (!row.fundNav || !row.fundNav.id) {
-        let fundOverview = row.fundOverview;
+        let fundOverview = row.fundoverview;
         if (!fundOverview) {
           // create a new fund overview
           fundOverview = (
@@ -146,7 +146,7 @@ const processNavHistory = async (records, doc, uploadedFile, db) => {
         );
 
         row.fundNav = fundNavSection;
-        row.fundOverview = fundOverview;
+        row.fundoverview = fundOverview;
       } else {
         await db.query(
           `UPDATE components_component_fund_navs SET nav_history_link = $1 WHERE id = $2`,

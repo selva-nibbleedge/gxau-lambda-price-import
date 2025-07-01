@@ -80,6 +80,7 @@ const processMsal = async (records, doc, uploadedFile, db) => {
             ]
           );
           documents = newFundDownload;
+          documents.files = [];
         }
 
         const goldFile = (documents.files || []).find(
