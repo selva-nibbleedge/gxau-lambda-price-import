@@ -1,3 +1,22 @@
+/**
+ * AWS Lambda Function for Importing Financial Data from S3 to Strapi CMS
+ *
+ * This Lambda function processes financial data files (CSV/XLSX) from S3 buckets and updates
+ * a Strapi CMS database with direct PostgreSQL queries. It handles complex component relationships
+ * and maintains data integrity through proper transaction management.
+ *
+ * Data Types Processed:
+ * - Metrics: Portfolio characteristics and fund metrics
+ * - Distribution: Distribution announcements and payments
+ * - Fund: Daily timeseries data (NAV, AUM, units)
+ * - Performance: Fund performance data across multiple time periods
+ * - Leverage: Portfolio exposure information
+ * - Metal: Gold product bar list files
+ * - MSAL: Metal products bar list files
+ * - PCF: Portfolio Composition Files with bulk upsert
+ * - NAV History: Historical NAV data files
+ */
+
 const AWS = require("aws-sdk");
 const { Pool } = require("pg");
 const { parse } = require("csv-parse");
@@ -43,790 +62,48 @@ const getDbPool = () => {
 };
 
 /**
- * ComponentManager handles Strapi's complex component system
- *
- * Strapi components are stored in separate tables with a linking system:
- * - Component data goes in component-specific tables (e.g., components_section_fund_overviews)
- * - Relationships are stored in linking tables with _cmps suffix (e.g., products_cmps)
- * - Linking tables contain: entity_id, cmp_id, component_type, field, order
- * - Components can be nested infinitely deep
+ * Generates a UUID for new database records
+ * Uses a simple implementation compatible with PostgreSQL
  */
-class ComponentManager {
-  constructor(client) {
-    this.client = client;
-  }
+const generateUuid = () => {
+  return "xxxxxxxx-xxxx-4xxx-yxxx-xxxxxxxxxxxx".replace(/[xy]/g, function (c) {
+    const r = (Math.random() * 16) | 0;
+    const v = c == "x" ? r : (r & 0x3) | 0x8;
+    return v.toString(16);
+  });
+};
 
-  /**
-   * Generates a UUID for new database records
-   * Uses a simple implementation compatible with PostgreSQL
-   */
-  generateUuid() {
-    return "xxxxxxxx-xxxx-4xxx-yxxx-xxxxxxxxxxxx".replace(
-      /[xy]/g,
-      function (c) {
-        const r = (Math.random() * 16) | 0;
-        const v = c == "x" ? r : (r & 0x3) | 0x8;
-        return v.toString(16);
-      }
-    );
-  }
-
-  /**
-   * Converts component type to database table name
-   * Example: "component.info-list-card" -> "components_component_info_list_cards"
-   */
-  getComponentTableName(componentType) {
-    const [category, name] = componentType.split(".");
-    const cleanName = name.replace(/-/g, "_");
-    // Only add 's' if the name doesn't already end with 's'
-    const pluralName = cleanName.endsWith("s") ? cleanName : cleanName + "s";
-    return `components_${category}_${pluralName}`;
-  }
-
-  /**
-   * Converts camelCase field names to snake_case for database columns
-   * Strapi uses camelCase in API but snake_case in database
-   */
-  camelToSnakeCase(str) {
-    return str.replace(/[A-Z]/g, (letter) => `_${letter.toLowerCase()}`);
-  }
-
-  /**
-   * Filters component data to remove nested components and metadata
-   * Only keeps fields that should be stored directly in the component table
-   */
-  filterComponentData(data) {
-    const filtered = {};
-    for (const [key, value] of Object.entries(data)) {
-      // Skip metadata and nested components
-      if (key === "__component" || key === "id") continue;
-
-      // Skip nested components (they're handled separately)
-      if (
-        value &&
-        typeof value === "object" &&
-        (value.__component || (Array.isArray(value) && value[0]?.__component))
-      ) {
-        continue;
-      }
-
-      filtered[key] = value;
-    }
-    return filtered;
-  }
-
-  /**
-   * Creates or updates a component in its specific table
-   * Returns the component ID for linking purposes
-   */
-  async upsertComponent(componentType, data, existingId = null) {
-    const tableName = this.getComponentTableName(componentType);
-    const filteredData = this.filterComponentData(data);
-
-    // Convert camelCase keys to snake_case for database
-    const dbData = {};
-    for (const [key, value] of Object.entries(filteredData)) {
-      dbData[this.camelToSnakeCase(key)] = value;
-    }
-
-    const columns = Object.keys(dbData);
-    const values = Object.values(dbData);
-
-    try {
-      if (existingId) {
-        // Update existing component
-        if (columns.length === 0) {
-          // No data to update, component already exists
-          return existingId;
-        } else {
-          const setClause = columns
-            .map((col, idx) => `${col} = $${idx + 2}`)
-            .join(", ");
-          const query = `UPDATE ${tableName} SET ${setClause} WHERE id = $1 RETURNING id`;
-          const result = await this.client.query(query, [
-            existingId,
-            ...values,
-          ]);
-          return result.rows[0].id;
-        }
-      } else {
-        // Create new component (component tables don't have timestamps or document_id)
-        if (columns.length === 0) {
-          // No data columns, create minimal component record
-          const query = `INSERT INTO ${tableName} DEFAULT VALUES RETURNING id`;
-          const result = await this.client.query(query);
-          return result.rows[0].id;
-        } else {
-          const placeholders = columns
-            .map((_, idx) => `$${idx + 1}`)
-            .join(", ");
-          const query = `INSERT INTO ${tableName} (${columns.join(
-            ", "
-          )}) VALUES (${placeholders}) RETURNING id`;
-          const result = await this.client.query(query, values);
-          return result.rows[0].id;
-        }
-      }
-    } catch (error) {
-      console.error(`Error upserting component ${componentType}:`, error);
-      console.error("Table name:", tableName);
-      console.error("Data:", dbData);
-
-      // Check if it's a missing table error
-      if (error.code === "42P01") {
-        console.error(
-          `Component table ${tableName} does not exist. This might indicate a schema mismatch.`
-        );
-      }
-      // Check if it's a missing column error
-      if (error.code === "42703") {
-        console.error(
-          `Missing column in table ${tableName}. This might indicate a schema mismatch.`
-        );
-      }
-
-      throw error;
-    }
-  }
-
-  /**
-   * Creates or updates a link between parent entity and component
-   * Uses the _cmps linking table pattern
-   */
-  async linkComponent(
-    parentTable,
-    parentId,
-    componentId,
-    componentType,
-    field,
-    order = 0
-  ) {
-    const linkTable = `${parentTable}_cmps`;
-
-    try {
-      // Check if link already exists at this position
-      const existingLink = await this.client.query(
-        `SELECT id FROM ${linkTable} WHERE entity_id = $1 AND field = $2 AND "order" = $3`,
-        [parentId, field, order]
-      );
-
-      if (existingLink.rows.length === 0) {
-        // Create new link
-        await this.client.query(
-          `INSERT INTO ${linkTable} (entity_id, cmp_id, component_type, field, "order") VALUES ($1, $2, $3, $4, $5)`,
-          [parentId, componentId, componentType, field, order]
-        );
-      } else {
-        // Update existing link
-        await this.client.query(
-          `UPDATE ${linkTable} SET cmp_id = $1, component_type = $2 WHERE entity_id = $3 AND field = $4 AND "order" = $5`,
-          [componentId, componentType, parentId, field, order]
-        );
-      }
-    } catch (error) {
-      console.error(
-        `Error linking component ${componentType} to ${parentTable}:`,
-        error
-      );
-      throw error;
-    }
-  }
-
-  /**
-   * Removes all component links for a specific field
-   * Used before updating to avoid orphaned links
-   */
-  async clearComponentLinks(parentTable, parentId, field) {
-    const linkTable = `${parentTable}_cmps`;
-    try {
-      await this.client.query(
-        `DELETE FROM ${linkTable} WHERE entity_id = $1 AND field = $2`,
-        [parentId, field]
-      );
-    } catch (error) {
-      console.error(
-        `Error clearing component links for ${parentTable}.${field}:`,
-        error
-      );
-      throw error;
-    }
-  }
-
-  /**
-   * Recursively processes components and their nested components
-   * This is the core method that handles Strapi's component system
-   *
-   * Process:
-   * 1. Clear existing links for each field
-   * 2. Process each component (single or array)
-   * 3. Extract and recursively process nested components
-   * 4. Create component links with proper ordering
-   */
-  async processComponents(componentData, parentTable, parentId) {
-    console.log("processComponents", componentData, parentTable, parentId);
-    for (const [field, value] of Object.entries(componentData)) {
-      if (field === "__component") continue;
-
-      try {
-        // Clear existing links for this field to avoid orphaned data
-        await this.clearComponentLinks(parentTable, parentId, field);
-
-        if (Array.isArray(value) && value.length > 0 && value[0]?.__component) {
-          // Handle repeatable components (arrays)
-          for (let i = 0; i < value.length; i++) {
-            const item = value[i];
-
-            // Create/update the component record
-            const componentId = await this.upsertComponent(
-              item.__component,
-              item,
-              !item.id ? null : item.id
-            );
-
-            // Extract nested components from this component
-            const nestedComponents = this.extractNestedComponents(item);
-
-            // Recursively process nested components
-            if (Object.keys(nestedComponents).length > 0) {
-              await this.processComponents(
-                nestedComponents,
-                this.getComponentTableName(item.__component),
-                componentId
-              );
-            }
-
-            // Link this component to its parent with proper order
-            await this.linkComponent(
-              parentTable,
-              parentId,
-              componentId,
-              item.__component,
-              field,
-              i
-            );
-          }
-        } else if (value && typeof value === "object" && value.__component) {
-          // Handle single component
-          const componentId = await this.upsertComponent(
-            value.__component,
-            value,
-            !value.id ? null : value.id
-          );
-
-          // Extract nested components
-          const nestedComponents = this.extractNestedComponents(value);
-
-          // Recursively process nested components
-          if (Object.keys(nestedComponents).length > 0) {
-            await this.processComponents(
-              nestedComponents,
-              this.getComponentTableName(value.__component),
-              componentId
-            );
-          }
-
-          // Link this component to its parent
-          await this.linkComponent(
-            parentTable,
-            parentId,
-            componentId,
-            value.__component,
-            field,
-            0
-          );
-        }
-      } catch (error) {
-        console.error(`Error processing component field ${field}:`, error);
-        throw error;
-      }
-    }
-  }
-
-  /**
-   * Extracts nested components from a component object
-   * Returns only the fields that contain other components
-   */
-  extractNestedComponents(componentData) {
-    const nestedComponents = {};
-    for (const [nestedField, nestedValue] of Object.entries(componentData)) {
-      if (
-        nestedValue &&
-        typeof nestedValue === "object" &&
-        (nestedValue.__component ||
-          (Array.isArray(nestedValue) && nestedValue[0]?.__component))
-      ) {
-        nestedComponents[nestedField] = nestedValue;
-      }
-    }
-    return nestedComponents;
-  }
-}
-
-/**
- * Creates a mock Strapi object that translates Strapi API calls to direct SQL queries
- * This allows the Lambda to use the same code structure as the original cron job
- * while executing direct database operations for better performance
- */
-const createMockStrapi = (client) => {
-  const componentManager = new ComponentManager(client);
-
+const createDbConnection = (client) => {
   return {
     client: client, // Direct database client access
-    componentManager: componentManager, // Component management system
-
-    /**
-     * Mock documents API that translates content types to database tables
-     * Handles the standard CRUD operations with component support
-     */
-    documents: (contentType) => {
-      // Convert API content type to database table name
-      // Example: "api::product.product" -> "products"
-      // Example: "api::daily-import.daily-import" -> "daily_imports"
-      const withoutApi = contentType.replace("api::", "");
-      const parts = withoutApi.split(".");
-      const modelName = parts[parts.length - 1]; // Take the last part after the dot
-      const baseTableName = modelName.replace(/-/g, "_"); // Convert hyphens to underscores
-      const tableName = baseTableName.endsWith("s")
-        ? baseTableName
-        : baseTableName + "s";
-
-      return {
-        /**
-         * Finds the first record matching the given filters
-         * Supports component population for complex data structures
-         */
-        async findFirst(options = {}) {
-          let query = `SELECT * FROM ${tableName}`;
-          const params = [];
-          let paramCount = 0;
-
-          // Build WHERE clause from filters
-          if (options.filters) {
-            const conditions = [];
-            for (const [field, filter] of Object.entries(options.filters)) {
-              if (field === "documentId" && filter.$eq) {
-                paramCount++;
-                conditions.push(`document_id = $${paramCount}`);
-                params.push(filter.$eq);
-              } else if (filter.$eq) {
-                paramCount++;
-                conditions.push(`${field} = $${paramCount}`);
-                params.push(filter.$eq);
-              } else if (filter.$eqi) {
-                // Case-insensitive equality
-                paramCount++;
-                conditions.push(`LOWER(${field}) = LOWER($${paramCount})`);
-                params.push(filter.$eqi);
-              } else if (filter.$gte && filter.$lt) {
-                // Date range queries
-                paramCount++;
-                conditions.push(`${field} >= $${paramCount}`);
-                params.push(filter.$gte);
-                paramCount++;
-                conditions.push(`${field} < $${paramCount}`);
-                params.push(filter.$lt);
-              } else if (filter.documentId?.$eq) {
-                paramCount++;
-                conditions.push(`document_id = $${paramCount}`);
-                params.push(filter.documentId.$eq);
-              }
-            }
-            if (conditions.length > 0) {
-              query += ` WHERE ${conditions.join(" AND ")}`;
-            }
-          }
-
-          query += " LIMIT 1";
-
-          try {
-            const result = await client.query(query, params);
-            if (result.rows.length === 0) {
-              console.log(`No records found in ${tableName}`);
-              return null;
-            }
-
-            const record = result.rows[0];
-
-            // Handle component population if requested
-            if (options.populate) {
-              await populateComponents(
-                record,
-                tableName,
-                options.populate,
-                client,
-                componentManager
-              );
-            }
-
-            return { ...record, documentId: record.document_id };
-          } catch (error) {
-            console.error(`Error in findFirst for ${tableName}:`, error);
-            throw error;
-          }
-        },
-
-        /**
-         * Creates a new record with component support
-         * Separates regular fields from component fields for proper processing
-         */
-        async create(options) {
-          const { data } = options;
-          const documentId = componentManager.generateUuid();
-
-          // Separate component fields from regular database fields
-          const regularFields = {};
-          const componentFields = {};
-
-          for (const [key, value] of Object.entries(data)) {
-            if (
-              value &&
-              typeof value === "object" &&
-              (value.__component ||
-                (Array.isArray(value) && value[0]?.__component))
-            ) {
-              componentFields[key] = value;
-            } else {
-              regularFields[key] = value;
-            }
-          }
-
-          try {
-            // Insert main record first
-            const columns = Object.keys(regularFields);
-            const values = Object.values(regularFields).map((value) => {
-              // Serialize arrays and objects to JSON for database storage
-              if (
-                Array.isArray(value) ||
-                (typeof value === "object" &&
-                  value !== null &&
-                  !(value instanceof Date))
-              ) {
-                return JSON.stringify(value);
-              }
-              return value;
-            });
-            const placeholders = columns
-              .map((_, idx) => `$${idx + 2}`)
-              .join(", ");
-
-            const insertQuery = `INSERT INTO ${tableName} (document_id, ${columns.join(
-              ", "
-            )}, created_at, updated_at) 
-                                VALUES ($1, ${placeholders}, NOW(), NOW()) RETURNING id, document_id`;
-            const result = await client.query(insertQuery, [
-              documentId,
-              ...values,
-            ]);
-            const newRecord = result.rows[0];
-
-            // Process components after main record is created
-            if (Object.keys(componentFields).length > 0) {
-              await componentManager.processComponents(
-                componentFields,
-                tableName,
-                newRecord.id
-              );
-            }
-
-            return {
-              ...newRecord,
-              documentId: newRecord.document_id,
-              ...regularFields,
-            };
-          } catch (error) {
-            console.error(`Error creating record in ${tableName}:`, error);
-            throw error;
-          }
-        },
-
-        /**
-         * Updates an existing record with component support
-         * Handles both regular field updates and component modifications
-         */
-        async update(options) {
-          const { documentId, data } = options;
-
-          try {
-            // Get existing record IDs
-            const existingResult = await client.query(
-              `SELECT id FROM ${tableName} WHERE document_id = $1`,
-              [documentId]
-            );
-            if (existingResult.rows.length === 0) {
-              throw new Error(`Record not found: ${documentId}`);
-            }
-
-            // For products table, handle multiple records with same document_id
-            const recordIds = existingResult.rows.map((row) => row.id);
-
-            // Separate component fields from regular fields
-            const regularFields = {};
-            const componentFields = {};
-
-            for (const [key, value] of Object.entries(data)) {
-              if (
-                value &&
-                typeof value === "object" &&
-                (value.__component ||
-                  (Array.isArray(value) && value[0]?.__component))
-              ) {
-                componentFields[key] = value;
-              } else {
-                regularFields[key] = value;
-              }
-            }
-
-            // Update main record(s) if there are regular fields
-            if (Object.keys(regularFields).length > 0) {
-              const columns = Object.keys(regularFields);
-              const values = Object.values(regularFields).map((value) => {
-                // Serialize arrays and objects to JSON for database storage
-                if (
-                  Array.isArray(value) ||
-                  (typeof value === "object" &&
-                    value !== null &&
-                    !(value instanceof Date))
-                ) {
-                  return JSON.stringify(value);
-                }
-                return value;
-              });
-              const setClause = columns
-                .map((col, idx) => `${col} = $${idx + 2}`)
-                .join(", ");
-
-              // For products, also update published_at when updating updated_at (if column exists)
-              let timestampClause = "updated_at = NOW()";
-              // Check if published_at column exists before updating it
-              try {
-                const columnCheck = await client.query(
-                  `SELECT column_name FROM information_schema.columns 
-                   WHERE table_name = $1 AND column_name = 'published_at'`,
-                  [tableName]
-                );
-                if (columnCheck.rows.length > 0) {
-                  timestampClause = "updated_at = NOW(), published_at = NOW()";
-                }
-              } catch (columnError) {
-                console.warn(
-                  `Could not check for published_at column in ${tableName}:`,
-                  columnError
-                );
-              }
-
-              // For products table specifically, update all records with same document_id
-              if (recordIds.length > 1) {
-                await client.query(
-                  `UPDATE ${tableName} SET ${setClause}, ${timestampClause} WHERE document_id = $1`,
-                  [documentId, ...values]
-                );
-              }
-            }
-
-            // Process components (only for the primary record to avoid duplicates)
-            if (Object.keys(componentFields).length > 0) {
-              for (const recordId of recordIds) {
-                await componentManager.processComponents(
-                  componentFields,
-                  tableName,
-                  recordId
-                );
-              }
-            }
-
-            return { id: recordIds[0], documentId, ...data };
-          } catch (error) {
-            console.error(`Error updating record in ${tableName}:`, error);
-            throw error;
-          }
-        },
-
-        /**
-         * Counts records matching the given filters
-         */
-        async count(options = {}) {
-          let query = `SELECT COUNT(*) FROM ${tableName}`;
-          const params = [];
-          let paramCount = 0;
-
-          if (options.filters) {
-            const conditions = [];
-            for (const [field, filter] of Object.entries(options.filters)) {
-              if (filter.documentId?.$eq) {
-                paramCount++;
-                conditions.push(`document_id = $${paramCount}`);
-                params.push(filter.documentId.$eq);
-              }
-            }
-            if (conditions.length > 0) {
-              query += ` WHERE ${conditions.join(" AND ")}`;
-            }
-          }
-
-          try {
-            const result = await client.query(query, params);
-            return parseInt(result.rows[0].count);
-          } catch (error) {
-            console.error(`Error counting records in ${tableName}:`, error);
-            throw error;
-          }
-        },
-      };
-    },
 
     /**
      * Database connection wrapper for raw SQL queries
      * Used for complex operations like bulk PCF upserts
      */
-    db: {
-      connection: {
-        async raw(query, params = []) {
-          try {
-            return await client.query(query, params);
-          } catch (error) {
-            console.error("Error executing raw query:", error);
-            throw error;
-          }
-        },
-      },
+    async query(query, params = []) {
+      try {
+        return await client.query(query, params);
+      } catch (error) {
+        console.error("Error executing raw query:", error);
+        throw error;
+      }
     },
   };
 };
 
-/**
- * Recursively populates components for a record based on populate configuration
- * This rebuilds the component structure from the database linking tables
- *
- * @param {Object} record - The main database record
- * @param {string} tableName - The main table name
- * @param {Object} populate - Population configuration
- * @param {Object} client - Database client
- * @param {ComponentManager} componentManager - Component manager instance
- */
-async function populateComponents(
-  record,
-  tableName,
-  populate,
-  client,
-  componentManager
-) {
-  const linkTable = `${tableName}_cmps`;
-
-  for (const [field, populateConfig] of Object.entries(populate)) {
-    try {
-      // Special handling for components_component_files table
-      if (tableName === "components_component_files") {
-        // For components_component_files, use files_related_mph table for relations
-        const fileRelationResult = await client.query(
-          `SELECT f.*, frm.field FROM files f
-           JOIN files_related_mph frm ON f.id = frm.file_id
-           WHERE frm.related_id = $1 AND frm.related_type = 'component.file' AND frm.field = $2`,
-          [record.id, field]
-        );
-
-        if (fileRelationResult.rows.length > 0) {
-          const files = fileRelationResult.rows.map((row) => {
-            const { field: relationField, ...fileData } = row;
-            return fileData;
-          });
-
-          // Set the populated field based on whether it's a single or repeatable field
-          if (files.length === 1 && !isRepeatableField(field)) {
-            record[field] = files[0];
-          } else {
-            record[field] = files;
-          }
-        } else {
-          console.log(
-            `No file relations found for field: ${field} in components_component_files`
-          );
-        }
-        continue; // Skip the normal _cmps processing for this table
-      }
-
-      // Normal _cmps table processing for all other tables
-      const linkResult = await client.query(
-        `SELECT cmp_id, component_type, "order" FROM ${linkTable} 
-         WHERE entity_id = $1 AND field = $2 ORDER BY "order"`,
-        [record.id, field]
-      );
-
-      if (linkResult.rows.length > 0) {
-        const components = [];
-
-        // Process each linked component
-        for (const link of linkResult.rows) {
-          const componentTableName = componentManager.getComponentTableName(
-            link.component_type
-          );
-
-          // Fetch the component data with error handling for missing tables
-          let componentResult;
-          try {
-            componentResult = await client.query(
-              `SELECT * FROM ${componentTableName} WHERE id = $1`,
-              [link.cmp_id]
-            );
-          } catch (tableError) {
-            console.warn(
-              `Component table ${componentTableName} not found, skipping component ${link.component_type}`
-            );
-            continue;
-          }
-
-          if (componentResult.rows.length > 0) {
-            const component = {
-              ...componentResult.rows[0],
-              __component: link.component_type,
-            };
-
-            // Recursively populate nested components if requested
-            if (typeof populateConfig === "object" && populateConfig.populate) {
-              await populateComponents(
-                component,
-                componentTableName, // Use component table name for nested lookups
-                populateConfig.populate,
-                client,
-                componentManager
-              );
-            }
-
-            components.push(component);
-          }
-        }
-
-        // Set the populated field based on whether it's a single or repeatable component
-        if (components.length === 1 && !isRepeatableField(field)) {
-          record[field] = components[0];
-        } else {
-          record[field] = components;
-        }
-      } else {
-        console.log(`No linked components found for field: ${field}`);
-      }
-    } catch (error) {
-      console.error(`Error populating component field ${field}:`, error);
-      // Continue with other fields even if one fails
-    }
-  }
-}
-
-/**
- * Determines if a field is repeatable (array) based on known field names
- * This helps determine whether to return a single component or array
- */
-function isRepeatableField(field) {
-  const repeatableFields = [
-    "otherInfoList",
-    "infoList",
-    "files",
-    "reasonsToConsider",
-    "sections",
-    "items",
-    "cards",
-  ];
-  return repeatableFields.includes(field);
-}
+// S3 folder path enumeration for different data types
+const FolderPath = {
+  METRICS: "gxaustralia/inbound/metrics/", // Portfolio characteristics
+  DISTRIBUTION: "gxaustralia/inbound/distribution/", // Distribution announcements
+  NAV_TIMESERIES: "gxaustralia/inbound/fund/", // Daily timeseries data
+  NAV_HISTORY: "gxaustralia/inbound/nav/", // Historical NAV files
+  PERFORMANCE: "gxaustralia/inbound/performance/", // Performance data
+  LEVERAGE: "gxaustralia/inbound/leverage/", // Portfolio exposure
+  METAL: "gxaustralia/inbound/gxmetals/", // Gold bar lists
+  MSAL: "gxaustralia/inbound/msal/", // Metal bar lists
+  PCF: "gxaustralia/inbound/pcf/", // Portfolio composition files
+};
 
 // Utility functions for data processing
 
@@ -1013,7 +290,7 @@ const downloadCsv = async (path, doc, uploadToMedia = false) => {
  * Reads and processes files from a specific S3 prefix
  * Handles file listing, grouping, and processing logic
  */
-const readFilesFromS3 = async (prefix, strapi) => {
+const readFilesFromS3 = async (prefix, db, processor) => {
   try {
     const type = prefix.split("/").length >= 3 ? prefix.split("/")[2] : null;
     if (!type) throw new Error(`Prefix is not valid: ${prefix}`);
@@ -1035,51 +312,47 @@ const readFilesFromS3 = async (prefix, strapi) => {
     } while (continuationToken);
 
     // Create or update file list record
-    let listRecord = await strapi
-      .documents("api::daily-import.daily-import")
-      .findFirst({
-        filters: {
-          type: { $eq: type },
-          date: {
-            $gte: new Date(new Date().setHours(0, 0, 0, 0)),
-            $lt: new Date(new Date().setHours(24, 0, 0, 0)),
-          },
-          file: { $eq: null },
-        },
-      });
+    let listRecord = await db.query(
+      `SELECT * FROM daily_imports WHERE type = $1 AND date >= $2 AND date < $3 AND file IS NULL LIMIT 1`,
+      [
+        type,
+        new Date(new Date().setHours(0, 0, 0, 0)),
+        new Date(new Date().setHours(24, 0, 0, 0)),
+      ]
+    );
 
     if (!listRecord) {
-      listRecord = await strapi
-        .documents("api::daily-import.daily-import")
-        .create({
-          data: {
-            type: type,
-            date: new Date(),
-            notes: "File list",
-            data: allContents
-              .sort(
-                (a, b) => a.LastModified.getTime() - b.LastModified.getTime()
-              )
-              .map((obj) => obj.Key)
-              .filter(Boolean),
-            processed: false,
-          },
-        });
+      listRecord = await db.query(
+        `INSERT INTO daily_imports (document_id, type, date, notes, data, processed, created_at, updated_at, published_at) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9) RETURNING *`,
+        [
+          generateUuid(),
+          type,
+          new Date(),
+          "File list",
+          allContents
+            .sort((a, b) => a.LastModified.getTime() - b.LastModified.getTime())
+            .map((obj) => obj.Key)
+            .filter(Boolean),
+          false,
+          new Date(),
+          new Date(),
+          new Date(),
+        ]
+      );
     } else {
-      listRecord = await strapi
-        .documents("api::daily-import.daily-import")
-        .update({
-          documentId: listRecord.documentId,
-          data: {
-            date: new Date(),
-            data: allContents
-              .sort(
-                (a, b) => a.LastModified.getTime() - b.LastModified.getTime()
-              )
-              .map((obj) => obj.Key)
-              .filter(Boolean),
-          },
-        });
+      listRecord = await db.query(
+        `UPDATE daily_imports SET date = $1, data = $2, updated_at = $3, published_at = $4 WHERE document_id = $5 RETURNING *`,
+        [
+          new Date(new Date().setHours(0, 0, 0, 0)),
+          allContents
+            .sort((a, b) => a.LastModified.getTime() - b.LastModified.getTime())
+            .map((obj) => obj.Key)
+            .filter(Boolean),
+          listRecord.document_id,
+          new Date(),
+          new Date(),
+        ]
+      );
     }
 
     // Extract date-based sub-folders
@@ -1105,12 +378,12 @@ const readFilesFromS3 = async (prefix, strapi) => {
 
     if (secondLatestFolder) {
       console.log("Processing second latest folder:", secondLatestFolder);
-      await processFolder(secondLatestFolder, allContents, type, strapi);
+      await processFolder(secondLatestFolder, allContents, type, db, processor);
     }
 
     if (latestFolder) {
       console.log("Processing latest folder:", latestFolder);
-      await processFolder(latestFolder, allContents, type, strapi);
+      await processFolder(latestFolder, allContents, type, db, processor);
     }
   } catch (err) {
     console.error("Error listing objects", err);
@@ -1121,7 +394,7 @@ const readFilesFromS3 = async (prefix, strapi) => {
  * Processes all files in a specific date folder
  * Handles file grouping, deduplication, and processing dispatch
  */
-const processFolder = async (folder, allContents, type, strapi, processor) => {
+const processFolder = async (folder, allContents, type, db, processor) => {
   console.log("Processing folder:", folder);
 
   // Filter files for this folder
@@ -1151,23 +424,25 @@ const processFolder = async (folder, allContents, type, strapi, processor) => {
     for (const file of csvFiles) {
       console.log("Processing file:", file.Key);
 
-      let dataRecord = await strapi
-        .documents("api::daily-import.daily-import")
-        .findFirst({
-          filters: { file: { $eqi: file.Key } },
-        });
+      let dataRecord = await db.query(
+        `SELECT * FROM daily_imports WHERE file = $1 LIMIT 1`,
+        [file.Key]
+      );
 
       if (!dataRecord || !dataRecord.processed) {
         if (!dataRecord) {
-          dataRecord = await strapi
-            .documents("api::daily-import.daily-import")
-            .create({
-              data: {
-                file: file.Key,
-                type: type,
-                date: new Date(),
-              },
-            });
+          dataRecord = await db.query(
+            `INSERT INTO daily_imports (document_id, file, type, date, created_at, updated_at, published_at) VALUES ($1, $2, $3, $4, $5, $6, $7) RETURNING *`,
+            [
+              generateUuid(),
+              file.Key,
+              type,
+              new Date(),
+              new Date(),
+              new Date(),
+              new Date(),
+            ]
+          );
         }
 
         const { records, uploadedFile } = await downloadCsv(
@@ -1176,16 +451,31 @@ const processFolder = async (folder, allContents, type, strapi, processor) => {
           type === "gxmetals" || type === "msal"
         );
 
-        await strapi.documents("api::daily-import.daily-import").update({
-          documentId: dataRecord.documentId,
-          data: {
-            notes: records.length === 0 ? "No records found in csv" : null,
-            data: JSON.parse(JSON.stringify(records, null, 2)),
-          },
-        });
+        await db.query(
+          `UPDATE daily_imports SET data = $1, notes = $2 WHERE document_id = $3`,
+          [
+            JSON.parse(JSON.stringify(records, null, 2)),
+            records.length === 0 ? "No records found in csv" : null,
+            dataRecord.document_id,
+          ]
+        );
 
-        // Use the provided processor function
-        await processor(records, dataRecord, uploadedFile, strapi);
+        // Dispatch to appropriate processor
+        if (type === "metrics") {
+          await processor(records[0], dataRecord, db);
+        } else if (type === "distribution") {
+          await processor(records, dataRecord, db);
+        } else if (type === "fund") {
+          await processor(records, dataRecord, db);
+        } else if (type === "performance") {
+          await processor(records, dataRecord, db);
+        } else if (type === "leverage") {
+          await processor(records, dataRecord, db);
+        } else if (type === "gxmetals") {
+          await processor(records, dataRecord, uploadedFile, db);
+        } else if (type === "msal") {
+          await processor(records, dataRecord, uploadedFile, db);
+        }
       }
 
       // Rate limiting to avoid overwhelming the database
@@ -1203,23 +493,25 @@ const processFolder = async (folder, allContents, type, strapi, processor) => {
         continue;
       }
 
-      let dataRecord = await strapi
-        .documents("api::daily-import.daily-import")
-        .findFirst({
-          filters: { file: { $eqi: file.Key } },
-        });
+      let dataRecord = await db.query(
+        `SELECT * FROM daily_imports WHERE file = $1 LIMIT 1`,
+        [file.Key]
+      );
 
       if (!dataRecord || !dataRecord.processed) {
         if (!dataRecord) {
-          dataRecord = await strapi
-            .documents("api::daily-import.daily-import")
-            .create({
-              data: {
-                file: file.Key,
-                type: type,
-                date: new Date(),
-              },
-            });
+          dataRecord = await db.query(
+            `INSERT INTO daily_imports (document_id, file, type, date, created_at, updated_at, published_at) VALUES ($1, $2, $3, $4, $5, $6, $7) RETURNING *`,
+            [
+              generateUuid(),
+              file.Key,
+              type,
+              new Date(),
+              new Date(),
+              new Date(),
+              new Date(),
+            ]
+          );
         }
 
         let uploadedFile = "";
@@ -1243,16 +535,20 @@ const processFolder = async (folder, allContents, type, strapi, processor) => {
           }
         }
 
-        await strapi.documents("api::daily-import.daily-import").update({
-          documentId: dataRecord.documentId,
-          data: {
-            notes: records.length === 0 ? "No records found in csv" : null,
-            data: JSON.parse(JSON.stringify(records, null, 2)),
-          },
-        });
+        await db.query(
+          `UPDATE daily_imports SET data = $1, notes = $2 WHERE document_id = $3`,
+          [
+            JSON.parse(JSON.stringify(records, null, 2)),
+            records.length === 0 ? "No records found in csv" : null,
+            dataRecord.document_id,
+          ]
+        );
 
-        // Use the provided processor function
-        await processor(records, dataRecord, uploadedFile, strapi);
+        if (type === "pcf") {
+          await processor(records, dataRecord, uploadedFile, db);
+        } else if (type === "nav") {
+          await processor(records, dataRecord, uploadedFile, db);
+        }
       }
 
       await new Promise((resolve) => setTimeout(resolve, 5000));
@@ -1262,20 +558,11 @@ const processFolder = async (folder, allContents, type, strapi, processor) => {
 
 module.exports = {
   getDbPool,
-  createMockStrapi,
-  populateComponents,
-  isRepeatableField,
-  streamToBuffer,
-  parseCSV,
-  parseXLSX,
-  uploadFileToMedia,
+  generateUuid,
+  createDbConnection,
+  readFilesFromS3,
   getDateFromFileName,
   parseAsDate,
   safeParseFloat,
   safeParseInt,
-  downloadCsv,
-  readFilesFromS3,
-  processFolder,
-  s3Client,
-  mediaS3Client,
 };

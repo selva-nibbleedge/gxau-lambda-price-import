@@ -1,11 +1,13 @@
 const {
   getDbPool,
-  createMockStrapi,
+  generateUuid,
+  findProductByTicker,
+  updateDailyImport,
   getDateFromFileName,
   parseAsDate,
   safeParseFloat,
   safeParseInt,
-  processFolder,
+  downloadCsv,
   s3Client,
 } = require("./shared");
 
@@ -19,16 +21,14 @@ const FUND_FOLDER_PATH = "gxaustralia/inbound/fund/";
  * @param {Array} records - Records from CSV
  * @param {Object} doc - Daily import document record
  * @param {String} uploadedFile - Uploaded file URL (not used for fund)
- * @param {Object} strapi - Mock Strapi instance
+ * @param {Object} client - Database client
  */
-const processFund = async (records, doc, uploadedFile, strapi) => {
+const processFund = async (records, doc, uploadedFile, client) => {
   try {
     for (const record of records) {
       if (!record.fundid) continue;
-      const product = await strapi.documents("api::product.product").findFirst({
-        filters: { ticker: { $eqi: record.fundid } },
-      });
 
+      const product = await findProductByTicker(client, record.fundid);
       if (!product) continue;
 
       const timeseriesData = {
@@ -39,7 +39,7 @@ const processFund = async (records, doc, uploadedFile, strapi) => {
       };
 
       // Check if timeseries record already exists
-      const existingTimeseries = await strapi.client.query(
+      const existingTimeseries = await client.query(
         `SELECT pdt.* FROM product_daily_timeserieses pdt
         JOIN product_daily_timeserieses_product_lnk pdtpl ON pdt.id = pdtpl.product_daily_timeseries_id
          WHERE pdtpl.product_id = $1 AND pdt.valuation_date = $2`,
@@ -55,18 +55,18 @@ const processFund = async (records, doc, uploadedFile, strapi) => {
           .map((col, idx) => `${col} = $${idx + 2}`)
           .join(", ");
 
-        await strapi.client.query(
+        await client.query(
           `UPDATE product_daily_timeserieses SET ${setClause}, updated_at = NOW() WHERE id = $1`,
           [timeseriesId, ...values]
         );
       } else {
         // Create new timeseries record
-        const documentId = strapi.componentManager.generateUuid();
+        const documentId = generateUuid();
         const columns = Object.keys(timeseriesData);
         const values = Object.values(timeseriesData);
         const placeholders = columns.map((_, idx) => `$${idx + 2}`).join(", ");
 
-        const insertResult = await strapi.client.query(
+        const insertResult = await client.query(
           `INSERT INTO product_daily_timeserieses (document_id, ${columns.join(
             ", "
           )}, created_at, updated_at) 
@@ -77,35 +77,106 @@ const processFund = async (records, doc, uploadedFile, strapi) => {
         const timeseriesId = insertResult.rows[0].id;
 
         // Create linking record
-        await strapi.client.query(
+        await client.query(
           `INSERT INTO product_daily_timeserieses_product_lnk (product_daily_timeseries_id, product_id) VALUES ($1, $2)`,
           [timeseriesId, product.id]
         );
       }
     }
 
-    await strapi.documents("api::daily-import.daily-import").update({
-      documentId: doc.documentId,
-      data: { processed: true },
-    });
+    await updateDailyImport(client, doc.documentId, { processed: true });
   } catch (e) {
     console.error("Error in processFund:", e);
-    await strapi.documents("api::daily-import.daily-import").update({
-      documentId: doc.documentId,
-      data: { notes: e.toString(), processed: false },
+    await updateDailyImport(client, doc.documentId, {
+      notes: e.toString(),
+      processed: false,
     });
+  }
+};
+
+/**
+ * Processes all files in a specific date folder for fund data
+ */
+const processFundFolder = async (client, folder, allContents, type) => {
+  console.log("Processing folder:", folder);
+
+  // Filter files for this folder
+  const allFiles = allContents
+    .filter((x) => x.Key.includes(folder))
+    .filter((x) => x.Key.endsWith(".csv") || x.Key.endsWith(".xlsx"));
+
+  // Group files by base name (prefer CSV over XLSX)
+  const fileGroups = allFiles.reduce((acc, file) => {
+    const baseName = file.Key.replace(/\.[^/.]+$/, "");
+    if (!acc[baseName]) {
+      acc[baseName] = [];
+    }
+    acc[baseName].push(file);
+    return acc;
+  }, {});
+
+  const csvFiles = Object.values(fileGroups)
+    .map((group) => {
+      const csvFile = group.find((file) => file.Key.endsWith(".csv"));
+      return csvFile || group.find((file) => file.Key.endsWith(".xlsx"));
+    })
+    .filter(Boolean);
+
+  // Process regular data files
+  for (const file of csvFiles) {
+    console.log("Processing file:", file.Key);
+
+    let dataRecord = await client.query(
+      `SELECT * FROM daily_imports WHERE LOWER(file) = LOWER($1) LIMIT 1`,
+      [file.Key]
+    );
+
+    if (dataRecord.rows.length === 0 || !dataRecord.rows[0].processed) {
+      if (dataRecord.rows.length === 0) {
+        // Create new record
+        const documentId = generateUuid();
+        const insertResult = await client.query(
+          `INSERT INTO daily_imports (document_id, file, type, date, created_at, updated_at)
+           VALUES ($1, $2, $3, $4, NOW(), NOW()) RETURNING *`,
+          [documentId, file.Key, type, new Date()]
+        );
+        dataRecord = { rows: [{ ...insertResult.rows[0], documentId }] };
+      }
+
+      const { records, uploadedFile } = await downloadCsv(
+        file.Key,
+        dataRecord.rows[0],
+        false // fund doesn't need file upload
+      );
+
+      await client.query(
+        `UPDATE daily_imports SET notes = $1, data = $2, updated_at = NOW() 
+         WHERE document_id = $3`,
+        [
+          records.length === 0 ? "No records found in csv" : null,
+          JSON.stringify(records),
+          dataRecord.rows[0].document_id,
+        ]
+      );
+
+      // Process the records
+      await processFund(
+        records,
+        { documentId: dataRecord.rows[0].document_id },
+        uploadedFile,
+        client
+      );
+    }
+
+    // Rate limiting to avoid overwhelming the database
+    await new Promise((resolve) => setTimeout(resolve, 5000));
   }
 };
 
 /**
  * Custom readFilesFromS3 function specifically for fund
  */
-const readFundFromS3 = async (strapi) => {
-  // Create a custom processFolder wrapper that uses our fund processor
-  const fundProcessFolder = async (folder, allContents, type, strapi) => {
-    await processFolder(folder, allContents, type, strapi, processFund);
-  };
-
+const readFundFromS3 = async (client) => {
   const prefix = FUND_FOLDER_PATH;
   const type = prefix.split("/").length >= 3 ? prefix.split("/")[2] : null;
   if (!type) throw new Error(`Prefix is not valid: ${prefix}`);
@@ -126,48 +197,46 @@ const readFundFromS3 = async (strapi) => {
     continuationToken = data.NextContinuationToken;
   } while (continuationToken);
 
-  // Create or update file list record
-  let listRecord = await strapi
-    .documents("api::daily-import.daily-import")
-    .findFirst({
-      filters: {
-        type: { $eq: type },
-        date: {
-          $gte: new Date(new Date().setHours(0, 0, 0, 0)),
-          $lt: new Date(new Date().setHours(24, 0, 0, 0)),
-        },
-        file: { $eq: null },
-      },
-    });
+  // Find or create file list record
+  const today = new Date();
+  const startOfDay = new Date(today.setHours(0, 0, 0, 0));
+  const endOfDay = new Date(today.setHours(24, 0, 0, 0));
 
-  if (!listRecord) {
-    listRecord = await strapi
-      .documents("api::daily-import.daily-import")
-      .create({
-        data: {
-          type: type,
-          date: new Date(),
-          notes: "File list",
-          data: allContents
-            .sort((a, b) => a.LastModified.getTime() - b.LastModified.getTime())
-            .map((obj) => obj.Key)
-            .filter(Boolean),
-          processed: false,
-        },
-      });
+  let listRecord = await client.query(
+    `SELECT * FROM daily_imports 
+     WHERE type = $1 AND date >= $2 AND date < $3 AND file IS NULL 
+     LIMIT 1`,
+    [type, startOfDay, endOfDay]
+  );
+
+  const fileList = allContents
+    .sort((a, b) => a.LastModified.getTime() - b.LastModified.getTime())
+    .map((obj) => obj.Key)
+    .filter(Boolean);
+
+  if (listRecord.rows.length === 0) {
+    // Create new record
+    const documentId = generateUuid();
+    const insertResult = await client.query(
+      `INSERT INTO daily_imports (document_id, type, date, notes, data, processed, created_at, updated_at)
+       VALUES ($1, $2, $3, $4, $5, $6, NOW(), NOW()) RETURNING *`,
+      [
+        documentId,
+        type,
+        new Date(),
+        "File list",
+        JSON.stringify(fileList),
+        false,
+      ]
+    );
+    listRecord = { rows: [{ ...insertResult.rows[0], documentId }] };
   } else {
-    listRecord = await strapi
-      .documents("api::daily-import.daily-import")
-      .update({
-        documentId: listRecord.documentId,
-        data: {
-          date: new Date(),
-          data: allContents
-            .sort((a, b) => a.LastModified.getTime() - b.LastModified.getTime())
-            .map((obj) => obj.Key)
-            .filter(Boolean),
-        },
-      });
+    // Update existing record
+    await client.query(
+      `UPDATE daily_imports SET date = $1, data = $2, updated_at = NOW() 
+       WHERE document_id = $3`,
+      [new Date(), JSON.stringify(fileList), listRecord.rows[0].document_id]
+    );
   }
 
   // Extract date-based sub-folders
@@ -193,12 +262,12 @@ const readFundFromS3 = async (strapi) => {
 
   if (secondLatestFolder) {
     console.log("Processing second latest folder:", secondLatestFolder);
-    await fundProcessFolder(secondLatestFolder, allContents, type, strapi);
+    await processFundFolder(client, secondLatestFolder, allContents, type);
   }
 
   if (latestFolder) {
     console.log("Processing latest folder:", latestFolder);
-    await fundProcessFolder(latestFolder, allContents, type, strapi);
+    await processFundFolder(client, latestFolder, allContents, type);
   }
 };
 
@@ -215,8 +284,7 @@ exports.handler = async (event) => {
     await client.query("SELECT 1");
     console.log("Database connection successful");
 
-    const strapi = createMockStrapi(client);
-    await readFundFromS3(strapi);
+    await readFundFromS3(client);
 
     return {
       statusCode: 200,
