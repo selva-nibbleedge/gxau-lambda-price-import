@@ -20,47 +20,46 @@ const PERFORMANCE_FOLDER_PATH = "gxaustralia/inbound/performance/";
 const processPerformance = async (records, doc, db) => {
   try {
     const performanceRecords = [];
-    for (const record of records) {
-      if (!record.fundid) continue;
-
-      const performanceData = {
-        as_of_date: parseAsDate(record["as_of_date"]),
-        one_month: safeParseFloat(record["1mo"]),
-        three_month: safeParseFloat(record["3mo"]),
-        ytd: safeParseFloat(record["ytd"]),
-        one_year: safeParseFloat(record["1yr"]),
-        three_year: safeParseFloat(record["3yr"]),
-        five_year: safeParseFloat(record["5yr"]),
-        ten_year: safeParseFloat(record["10yr"]),
-        inception: safeParseFloat(record["inception"]),
-        one_month_in: safeParseFloat(record["1mo_in"]),
-        three_month_in: safeParseFloat(record["3mo_in"]),
-        ytd_in: safeParseFloat(record["ytd_in"]),
-        one_year_in: safeParseFloat(record["1yr_in"]),
-        three_year_in: safeParseFloat(record["3yr_in"]),
-        five_year_in: safeParseFloat(record["5yr_in"]),
-        ten_year_in: safeParseFloat(record["10yr_in"]),
-        inception_in: safeParseFloat(record["inception_in"]),
-        one_month_te: safeParseFloat(record["1mo_te"]),
-        three_month_te: safeParseFloat(record["3mo_te"]),
-        ytd_te: safeParseFloat(record["ytd_te"]),
-        one_year_te: safeParseFloat(record["1yr_te"]),
-        three_year_te: safeParseFloat(record["3yr_te"]),
-        five_year_te: safeParseFloat(record["5yr_te"]),
-        ten_year_te: safeParseFloat(record["10yr_te"]),
-        inception_te: safeParseFloat(record["inception_te"]),
-        one_month_td: safeParseFloat(record["1mo_td"]),
-        three_month_td: safeParseFloat(record["3mo_td"]),
-        ytd_td: safeParseFloat(record["ytd_td"]),
-        one_year_td: safeParseFloat(record["1yr_td"]),
-        three_year_td: safeParseFloat(record["3yr_td"]),
-        five_year_td: safeParseFloat(record["5yr_td"]),
-        ten_year_td: safeParseFloat(record["10yr_td"]),
-        inception_td: safeParseFloat(record["inception_td"]),
-      };
-
-      performanceRecords.push(performanceData);
-    }
+    performanceRecords.push(
+      ...records
+        .filter((record) => record.fundid)
+        .map((record) => ({
+          as_of_date: parseAsDate(record["as_of_date"]),
+          one_month: safeParseFloat(record["1mo"]),
+          three_month: safeParseFloat(record["3mo"]),
+          ytd: safeParseFloat(record["ytd"]),
+          one_year: safeParseFloat(record["1yr"]),
+          three_year: safeParseFloat(record["3yr"]),
+          five_year: safeParseFloat(record["5yr"]),
+          ten_year: safeParseFloat(record["10yr"]),
+          inception: safeParseFloat(record["inception"]),
+          one_month_in: safeParseFloat(record["1mo_in"]),
+          three_month_in: safeParseFloat(record["3mo_in"]),
+          ytd_in: safeParseFloat(record["ytd_in"]),
+          one_year_in: safeParseFloat(record["1yr_in"]),
+          three_year_in: safeParseFloat(record["3yr_in"]),
+          five_year_in: safeParseFloat(record["5yr_in"]),
+          ten_year_in: safeParseFloat(record["10yr_in"]),
+          inception_in: safeParseFloat(record["inception_in"]),
+          one_month_te: safeParseFloat(record["1mo_te"]),
+          three_month_te: safeParseFloat(record["3mo_te"]),
+          ytd_te: safeParseFloat(record["ytd_te"]),
+          one_year_te: safeParseFloat(record["1yr_te"]),
+          three_year_te: safeParseFloat(record["3yr_te"]),
+          five_year_te: safeParseFloat(record["5yr_te"]),
+          ten_year_te: safeParseFloat(record["10yr_te"]),
+          inception_te: safeParseFloat(record["inception_te"]),
+          one_month_td: safeParseFloat(record["1mo_td"]),
+          three_month_td: safeParseFloat(record["3mo_td"]),
+          ytd_td: safeParseFloat(record["ytd_td"]),
+          one_year_td: safeParseFloat(record["1yr_td"]),
+          three_year_td: safeParseFloat(record["3yr_td"]),
+          five_year_td: safeParseFloat(record["5yr_td"]),
+          ten_year_td: safeParseFloat(record["10yr_td"]),
+          inception_td: safeParseFloat(record["inception_td"]),
+          ticker: record.fundid,
+        }))
+    );
 
     if (performanceRecords.length > 0) {
       // Bulk upsert query with linking tables
@@ -270,8 +269,12 @@ const processPerformance = async (records, doc, db) => {
     }
 
     await db.query(
-      `UPDATE daily_imports SET processed = true, updated_at = $1 WHERE document_id = $2`,
-      [new Date(), doc.document_id]
+      `UPDATE daily_imports SET processed = true, notes = $1, updated_at = $2 WHERE document_id = $3`,
+      [
+        `Processed ${performanceRecords.length} performance records`,
+        new Date(),
+        doc.document_id,
+      ]
     );
   } catch (e) {
     console.error("Error in processPerformance:", e);

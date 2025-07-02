@@ -19,16 +19,6 @@ const processNavHistory = async (records, doc, uploadedFile, db) => {
       throw new Error("Unable to extract ticker from file name");
     }
 
-    const product = (
-      await db.query(`SELECT * FROM products WHERE LOWER(ticker) = LOWER($1)`, [
-        ticker,
-      ])
-    ).rows[0];
-
-    if (!product) {
-      throw new Error("No product found");
-    }
-
     let fundNav = (
       await db.query(
         `SELECT 
@@ -77,9 +67,9 @@ const processNavHistory = async (records, doc, uploadedFile, db) => {
             LIMIT 1
           ) as fundOverview
         FROM products p
-        WHERE p.document_id = $1
+        WHERE p.ticker = $1
         ORDER BY p.id;`,
-        [product.document_id]
+        [ticker]
       )
     ).rows;
 
@@ -156,8 +146,12 @@ const processNavHistory = async (records, doc, uploadedFile, db) => {
     }
 
     await db.query(
-      `UPDATE daily_imports SET processed = true, updated_at = $1 WHERE document_id = $2`,
-      [new Date(), doc.document_id]
+      `UPDATE daily_imports SET processed = true, notes = $1, updated_at = $2 WHERE document_id = $3`,
+      [
+        `Processed ${fundNav.length} fund nav history records`,
+        new Date(),
+        doc.document_id,
+      ]
     );
   } catch (e) {
     console.error("Error in processNavHistory:", e);

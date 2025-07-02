@@ -22,23 +22,14 @@ const processLeverage = async (records, doc, db) => {
 
     const leverageRecords = [];
 
-    for (const record of records) {
-      if (!record.fundid) continue;
-
-      const product = (
-        await db.query(
-          `SELECT * FROM products WHERE LOWER(ticker) = LOWER($1) LIMIT 1`,
-          [record.fundid]
-        )
-      ).rows[0];
-
-      if (!product) continue;
-
-      leverageRecords.push({
-        ticker: record.fundid,
-        exposure: record.exposure,
-      });
-    }
+    leverageRecords.push(
+      ...records
+        .filter((record) => record.fundid)
+        .map((record) => ({
+          ticker: record.fundid,
+          exposure: record.exposure,
+        }))
+    );
 
     if (leverageRecords.length > 0) {
       // Find the exposure info card
@@ -242,8 +233,12 @@ const processLeverage = async (records, doc, db) => {
     }
 
     await db.query(
-      `UPDATE daily_imports SET processed = true, updated_at = $1 WHERE document_id = $2`,
-      [new Date(), doc.document_id]
+      `UPDATE daily_imports SET processed = true, notes = $1, updated_at = $2 WHERE document_id = $3`,
+      [
+        `Processed ${leverageRecords.length} leverage records`,
+        new Date(),
+        doc.document_id,
+      ]
     );
   } catch (e) {
     console.error("Error in processLeverage:", e);

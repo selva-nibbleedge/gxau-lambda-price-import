@@ -21,19 +21,17 @@ const FUND_FOLDER_PATH = "gxaustralia/inbound/fund/";
 const processFund = async (records, doc, db) => {
   try {
     const timeseriesRecords = [];
-    for (const record of records) {
-      if (!record.fundid) continue;
-
-      const timeseriesData = {
-        valuation_date: parseAsDate(record.valuationdate),
-        aum: safeParseFloat(record.fundaum),
-        nav: safeParseFloat(record.fundnav),
-        units: safeParseInt(record.fundunits),
-        ticker: record.fundid,
-      };
-
-      timeseriesRecords.push(timeseriesData);
-    }
+    timeseriesRecords.push(
+      ...records
+        .filter((record) => record.fundid)
+        .map((record) => ({
+          valuation_date: parseAsDate(record.valuationdate),
+          aum: safeParseFloat(record.fundaum),
+          nav: safeParseFloat(record.fundnav),
+          units: safeParseInt(record.fundunits),
+          ticker: record.fundid,
+        }))
+    );
 
     if (timeseriesRecords.length > 0) {
       // Bulk upsert query with linking tables
@@ -119,8 +117,12 @@ const processFund = async (records, doc, db) => {
     }
 
     await db.query(
-      `UPDATE daily_imports SET processed = true, updated_at = $1 WHERE document_id = $2`,
-      [new Date(), doc.document_id]
+      `UPDATE daily_imports SET processed = true, notes = $1, updated_at = $2 WHERE document_id = $3`,
+      [
+        `Processed ${timeseriesRecords.length} timeseries records`,
+        new Date(),
+        doc.document_id,
+      ]
     );
   } catch (e) {
     console.error("Error in processFund:", e);

@@ -21,22 +21,20 @@ const DISTRIBUTION_FOLDER_PATH = "gxaustralia/inbound/distribution/";
 const processDistribution = async (records, doc, db) => {
   try {
     const distributionRecords = [];
-    for (const record of records) {
-      if (!record.fundid) continue;
-
-      const distributionData = {
-        announce_date: parseAsDate(record.announcedate),
-        ex_date: parseAsDate(record.exdate),
-        record_date: parseAsDate(record.recorddate),
-        pay_date: parseAsDate(record.paydate),
-        net_amount: safeParseFloat(record.netamount),
-        franking_level: safeParseFloat(record.frankinglevel),
-        type: record.type,
-        ticker: record.fundid,
-      };
-
-      distributionRecords.push(distributionData);
-    }
+    distributionRecords.push(
+      ...records
+        .filter((record) => record.fundid)
+        .map((record) => ({
+          announce_date: parseAsDate(record.announcedate),
+          ex_date: parseAsDate(record.exdate),
+          record_date: parseAsDate(record.recorddate),
+          pay_date: parseAsDate(record.paydate),
+          net_amount: safeParseFloat(record.netamount),
+          franking_level: safeParseFloat(record.frankinglevel),
+          type: record.type,
+          ticker: record.fundid,
+        }))
+    );
 
     if (distributionRecords.length > 0) {
       // Bulk upsert query with linking tables
@@ -132,8 +130,12 @@ const processDistribution = async (records, doc, db) => {
     }
 
     await db.query(
-      `UPDATE daily_imports SET processed = true, updated_at = $1 WHERE document_id = $2`,
-      [new Date(), doc.document_id]
+      `UPDATE daily_imports SET processed = true, notes = $1, updated_at = $2 WHERE document_id = $3`,
+      [
+        `Processed ${distributionRecords.length} distribution records`,
+        new Date(),
+        doc.document_id,
+      ]
     );
   } catch (e) {
     console.error("Error in processDistribution:", e);

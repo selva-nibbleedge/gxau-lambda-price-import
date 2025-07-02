@@ -39,20 +39,6 @@ const processMetrics = async (record, doc, db) => {
     const date = getDateFromFileName(doc.file);
     console.log(`Processing metrics for ${ticker} dated ${date}`);
 
-    // Find the product with component population (can be draft or published)
-    const product = (
-      await db.query(
-        `SELECT * FROM products WHERE LOWER(ticker) = LOWER($1) LIMIT 1`,
-        [ticker]
-      )
-    ).rows[0];
-
-    if (!product) {
-      throw new Error(
-        `No corresponding product was found for ticker: ${ticker}`
-      );
-    }
-
     // Find the portfolio characteristics info card
     let portfolioCharacteristics = (
       await db.query(
@@ -106,9 +92,9 @@ const processMetrics = async (record, doc, db) => {
             LIMIT 1
           ) as fundOverview
         FROM products p
-        WHERE p.document_id = $1
+        WHERE p.ticker = $1
         ORDER BY p.id;`,
-        [product.document_id]
+        [ticker]
       )
     ).rows;
 
@@ -329,8 +315,12 @@ const processMetrics = async (record, doc, db) => {
     }
 
     await db.query(
-      `UPDATE daily_imports SET processed = true, updated_at = $1 WHERE document_id = $2`,
-      [new Date(), doc.document_id]
+      `UPDATE daily_imports SET processed = true, notes = $1, updated_at = $2 WHERE document_id = $3`,
+      [
+        `Processed ${portfolioCharacteristics.length} portfolio characteristics`,
+        new Date(),
+        doc.document_id,
+      ]
     );
 
     console.log(`Successfully processed metrics for ${ticker}`);
