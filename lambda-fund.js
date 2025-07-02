@@ -20,18 +20,17 @@ const FUND_FOLDER_PATH = "gxaustralia/inbound/fund/";
  */
 const processFund = async (records, doc, db) => {
   try {
-    const timeseriesRecords = [];
-    timeseriesRecords.push(
+    const timeseriesRecords = [
       ...records
-        .filter((record) => record.fundid)
+        .filter((record) => !!record.fundid)
         .map((record) => ({
           valuation_date: parseAsDate(record.valuationdate),
           aum: safeParseFloat(record.fundaum),
           nav: safeParseFloat(record.fundnav),
           units: safeParseInt(record.fundunits),
           ticker: record.fundid,
-        }))
-    );
+        })),
+    ];
 
     if (timeseriesRecords.length > 0) {
       // Bulk upsert query with linking tables
@@ -44,10 +43,10 @@ const processFund = async (records, doc, db) => {
         ),
         inserted_timeseries AS (
           INSERT INTO product_daily_timeserieses (
-            document_id, valuation_date, aum, nav, units, created_at, updated_at, published_at
+            document_id, valuation_date, aum, nav, units, notes, created_at, updated_at, published_at
           )
           SELECT 
-            gen_random_uuid(), x.valuation_date, x.aum, x.nav, x.units, NOW(), NOW(), NOW()
+            gen_random_uuid(), x.valuation_date, x.aum, x.nav, x.units, x.ticker, NOW(), NOW(), NOW()
           FROM jsonb_to_recordset('${JSON.stringify(timeseriesRecords).replace(
             /'/g,
             "''"
@@ -62,7 +61,7 @@ const processFund = async (records, doc, db) => {
             SELECT 1 FROM existing_timeseries et 
             WHERE et.valuation_date = x.valuation_date AND LOWER(et.ticker) = LOWER(x.ticker)
           )
-          RETURNING id, valuation_date
+          RETURNING id, notes
         ),
         updated_timeseries AS (
           UPDATE product_daily_timeserieses pdt
@@ -70,6 +69,7 @@ const processFund = async (records, doc, db) => {
             aum = x.aum,
             nav = x.nav,
             units = x.units,
+            notes = x.ticker,
             updated_at = NOW()
           FROM jsonb_to_recordset('${JSON.stringify(timeseriesRecords).replace(
             /'/g,
@@ -85,26 +85,16 @@ const processFund = async (records, doc, db) => {
             SELECT et.id FROM existing_timeseries et 
             WHERE et.valuation_date = x.valuation_date AND LOWER(et.ticker) = LOWER(x.ticker)
           )
-          RETURNING id, pdt.valuation_date
+          RETURNING id, pdt.notes
         )
         INSERT INTO product_daily_timeserieses_product_lnk (product_daily_timeseries_id, product_id)
         SELECT combined_timeseries.id, p.id
         FROM (
-          SELECT id, inserted_timeseries.valuation_date FROM inserted_timeseries
+          SELECT id, inserted_timeseries.notes FROM inserted_timeseries
           UNION
-          SELECT id, updated_timeseries.valuation_date FROM updated_timeseries
+          SELECT id, updated_timeseries.notes FROM updated_timeseries
         ) combined_timeseries
-        JOIN jsonb_to_recordset('${JSON.stringify(timeseriesRecords).replace(
-          /'/g,
-          "''"
-        )}') AS x(
-          valuation_date timestamp,
-          aum float,
-          nav float,
-          units integer,
-          ticker text
-        ) ON combined_timeseries.valuation_date = x.valuation_date
-        JOIN products p ON LOWER(p.ticker) = LOWER(x.ticker)
+        JOIN products p ON LOWER(p.ticker) = LOWER(combined_timeseries.notes)
         ON CONFLICT (product_daily_timeseries_id, product_id) DO NOTHING
       `;
 

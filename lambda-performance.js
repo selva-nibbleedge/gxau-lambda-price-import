@@ -76,6 +76,7 @@ const processPerformance = async (records, doc, db) => {
             one_month_in, three_month_in, ytd_in, one_year_in, three_year_in, five_year_in, ten_year_in, inception_in,
             one_month_te, three_month_te, ytd_te, one_year_te, three_year_te, five_year_te, ten_year_te, inception_te,
             one_month_td, three_month_td, ytd_td, one_year_td, three_year_td, five_year_td, ten_year_td, inception_td,
+            notes,
             created_at, updated_at, published_at
           )
           SELECT
@@ -83,6 +84,7 @@ const processPerformance = async (records, doc, db) => {
             x.one_month_in, x.three_month_in, x.ytd_in, x.one_year_in, x.three_year_in, x.five_year_in, x.ten_year_in, x.inception_in,
             x.one_month_te, x.three_month_te, x.ytd_te, x.one_year_te, x.three_year_te, x.five_year_te, x.ten_year_te, x.inception_te,
             x.one_month_td, x.three_month_td, x.ytd_td, x.one_year_td, x.three_year_td, x.five_year_td, x.ten_year_td, x.inception_td,
+            x.ticker,
             NOW(), NOW(), NOW()
           FROM jsonb_to_recordset('${JSON.stringify(performanceRecords).replace(
             /'/g,
@@ -127,7 +129,7 @@ const processPerformance = async (records, doc, db) => {
             SELECT 1 FROM existing_performances ep
             WHERE ep.as_of_date = x.as_of_date AND LOWER(ep.ticker) = LOWER(x.ticker)
           )
-          RETURNING id, as_of_date
+          RETURNING id, notes
         ),
         updated_performances AS (
           UPDATE product_performances pp
@@ -164,6 +166,7 @@ const processPerformance = async (records, doc, db) => {
             five_year_td = x.five_year_td,
             ten_year_td = x.ten_year_td,
             inception_td = x.inception_td,
+            notes = x.ticker,
             updated_at = NOW()
           FROM jsonb_to_recordset('${JSON.stringify(performanceRecords).replace(
             /'/g,
@@ -208,55 +211,16 @@ const processPerformance = async (records, doc, db) => {
             SELECT 1 FROM existing_performances ep
             WHERE ep.as_of_date = x.as_of_date AND LOWER(ep.ticker) = LOWER(x.ticker)
           )
-          RETURNING id, pp.as_of_date
+          RETURNING id, pp.notes
         )
         INSERT INTO product_performances_product_lnk (product_performance_id, product_id)
         SELECT combined_performances.id, p.id
         FROM (
-          SELECT id, inserted_performances.as_of_date FROM inserted_performances
+          SELECT id, inserted_performances.notes FROM inserted_performances
           UNION
-          SELECT id, updated_performances.as_of_date FROM updated_performances
+          SELECT id, updated_performances.notes FROM updated_performances
         ) combined_performances
-          JOIN jsonb_to_recordset('${JSON.stringify(performanceRecords).replace(
-            /'/g,
-            "''"
-          )}') AS x(
-            as_of_date timestamp,
-            one_month float,
-            three_month float,
-            ytd float,
-            one_year float,
-            three_year float,
-            five_year float,
-            ten_year float,
-            inception float,
-            one_month_in float,
-            three_month_in float,
-            ytd_in float,
-            one_year_in float,
-            three_year_in float,
-            five_year_in float,
-            ten_year_in float,
-            inception_in float,
-            one_month_te float,
-            three_month_te float,
-            ytd_te float,
-            one_year_te float,
-            three_year_te float,
-            five_year_te float,
-            ten_year_te float,
-            inception_te float,
-            one_month_td float,
-            three_month_td float,
-            ytd_td float,
-            one_year_td float,
-            three_year_td float,
-            five_year_td float,
-            ten_year_td float,
-            inception_td float,
-            ticker text
-          ) ON combined_performances.as_of_date = x.as_of_date
-        JOIN products p ON LOWER(p.ticker) = LOWER(x.ticker)
+        JOIN products p ON LOWER(p.ticker) = LOWER(combined_performances.notes)
         ON CONFLICT (product_performance_id, product_id) DO NOTHING
       `;
 

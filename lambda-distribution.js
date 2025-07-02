@@ -48,11 +48,11 @@ const processDistribution = async (records, doc, db) => {
         inserted_distributions AS (
           INSERT INTO product_distributions (
             document_id, announce_date, ex_date, record_date, pay_date, 
-            net_amount, franking_level, type, created_at, updated_at, published_at
+            net_amount, franking_level, type, notes, created_at, updated_at, published_at
           )
           SELECT 
             gen_random_uuid(), x.announce_date, x.ex_date, x.record_date, x.pay_date,
-            x.net_amount, x.franking_level, x.type, NOW(), NOW(), NOW()
+            x.net_amount, x.franking_level, x.type, x.ticker, NOW(), NOW(), NOW()
           FROM jsonb_to_recordset('${JSON.stringify(
             distributionRecords
           ).replace(/'/g, "''")}') AS x(
@@ -69,7 +69,7 @@ const processDistribution = async (records, doc, db) => {
             SELECT 1 FROM existing_distributions ed
             WHERE ed.ex_date = x.ex_date AND LOWER(ed.ticker) = LOWER(x.ticker)
           )
-          RETURNING id, ex_date
+          RETURNING id, notes
         ),
         updated_distributions AS (
           UPDATE product_distributions pd
@@ -80,6 +80,7 @@ const processDistribution = async (records, doc, db) => {
             net_amount = x.net_amount,
             franking_level = x.franking_level,
             type = x.type,
+            notes = x.ticker,
             updated_at = NOW()
           FROM jsonb_to_recordset('${JSON.stringify(
             distributionRecords
@@ -97,29 +98,16 @@ const processDistribution = async (records, doc, db) => {
             SELECT ed.id FROM existing_distributions ed 
             WHERE ed.ex_date = x.ex_date AND LOWER(ed.ticker) = LOWER(x.ticker)
           )
-          RETURNING id, pd.ex_date
+          RETURNING id, pd.notes
         )
         INSERT INTO product_distributions_product_lnk (product_distribution_id, product_id)
         SELECT combined_distributions.id, p.id
         FROM (
-          SELECT id, inserted_distributions.ex_date FROM inserted_distributions
+          SELECT id, inserted_distributions.notes FROM inserted_distributions
           UNION
-          SELECT id, updated_distributions.ex_date FROM updated_distributions
+          SELECT id, updated_distributions.notes FROM updated_distributions
         ) combined_distributions
-         JOIN jsonb_to_recordset('${JSON.stringify(distributionRecords).replace(
-           /'/g,
-           "''"
-         )}') AS x(
-          announce_date timestamp,
-          ex_date timestamp,
-          record_date timestamp,
-          pay_date timestamp,
-          net_amount float,
-          franking_level float,
-          type text,
-          ticker text
-        ) ON combined_distributions.ex_date = x.ex_date
-        JOIN products p ON LOWER(p.ticker) = LOWER(x.ticker)
+        JOIN products p ON LOWER(p.ticker) = LOWER(combined_distributions.notes)
         ON CONFLICT (product_distribution_id, product_id) DO NOTHING
       `;
 

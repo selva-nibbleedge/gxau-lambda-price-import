@@ -2,6 +2,7 @@ const {
   getDbPool,
   createDbConnection,
   readFilesFromS3,
+  getDateFromFileName,
   safeParseFloat,
   safeParseInt,
 } = require("./shared");
@@ -31,7 +32,7 @@ const processPcf = async (records, doc, uploadedFile, db) => {
       ])
     ).rows;
 
-    if (!product) {
+    if (!product || product.length === 0) {
       throw new Error("No product found");
     }
 
@@ -62,14 +63,14 @@ const processPcf = async (records, doc, uploadedFile, db) => {
         ),
       }));
 
+      console.log("pcfDataArray", pcfDataArray);
       // Complex bulk upsert query with linking tables
-      const query = (pid) => {
-        return `
+      const query = `
           WITH existing_pcfs AS (
             SELECT pp.id, pp.date, pp.name
             FROM product_pcfs pp
             JOIN product_pcfs_product_lnk ppl ON pp.id = ppl.product_pcf_id
-            WHERE ppl.product_id = ${pid}
+            WHERE ppl.product_id IN (${product.map((p) => p.id).join(",")})
           ),
           inserted_pcfs AS (
             INSERT INTO product_pcfs (
@@ -163,18 +164,19 @@ const processPcf = async (records, doc, uploadedFile, db) => {
             RETURNING id
           )
           INSERT INTO product_pcfs_product_lnk (product_pcf_id, product_id)
-          SELECT combined_pcfs.id, ${pid}
+          SELECT combined_pcfs.id, p.id
           FROM (
             SELECT id FROM inserted_pcfs
             UNION
             SELECT id FROM updated_pcfs
           ) combined_pcfs
-          JOIN products p ON LOWER(p.ticker) = LOWER($1)
+          JOIN products p ON p.id IN (${product.map((p) => p.id).join(",")})
           ON CONFLICT (product_pcf_id, product_id) DO NOTHING
         `;
-      };
 
-      await Promise.all(product.map((p) => db.query(query(p.id))));
+      console.log("query", query);
+
+      await db.query(query);
 
       // Add note about bulk upsert completion
       await db.query(

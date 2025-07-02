@@ -86,7 +86,9 @@ const processLeverage = async (records, doc, db) => {
               LIMIT 1
             ) as fundOverview
           FROM products p
-          WHERE p.ticker IN (${leverageRecords.map((t) => `'${t}'`).join(",")})
+          WHERE p.ticker IN (${leverageRecords
+            .map((t) => `'${t.ticker}'`)
+            .join(",")})
           ORDER BY p.id;`
         )
       ).rows;
@@ -97,6 +99,7 @@ const processLeverage = async (records, doc, db) => {
 
       for (const row of exposure) {
         console.log("row", row);
+        const record = leverageRecords.find((r) => r.ticker === row.ticker);
         if (!row.infocard) {
           let fundOverview = row.fundoverview;
           console.log("fundOverview", fundOverview);
@@ -198,7 +201,7 @@ const processLeverage = async (records, doc, db) => {
               [
                 "Current Portfolio Exposure",
                 "Text",
-                (parseFloat(record["exposure"]) * 100).toFixed(2) + "%",
+                (parseFloat(record.exposure) * 100).toFixed(2) + "%",
                 "current-portfolio-exposure",
               ]
             )
@@ -220,13 +223,10 @@ const processLeverage = async (records, doc, db) => {
           // update the info list item with the new exposure
           console.log("Updating info list item with new exposure");
           infoItem.textValue =
-            (parseFloat(record["exposure"]) * 100).toFixed(2) + "%";
+            (parseFloat(record.exposure) * 100).toFixed(2) + "%";
           await db.query(
             `UPDATE components_component_info_list_items SET text_value = $1 WHERE id = $2`,
-            [
-              (parseFloat(record["exposure"]) * 100).toFixed(2) + "%",
-              infoItem.id,
-            ]
+            [(parseFloat(record.exposure) * 100).toFixed(2) + "%", infoItem.id]
           );
         }
 
