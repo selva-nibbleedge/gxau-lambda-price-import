@@ -84,7 +84,8 @@ const processNavHistory = async (records, doc, uploadedFile, db) => {
         throw new Error("No product_id found when searching for fund nav");
       }
 
-      if (!row.fundNav || !row.fundNav.id) {
+      if (!row.fundnav) {
+        console.log("Creating new fund nav");
         let fundOverview = row.fundoverview;
         if (!fundOverview) {
           // create a new fund overview
@@ -140,12 +141,13 @@ const processNavHistory = async (records, doc, uploadedFile, db) => {
           [fundOverview.id, "component.fund-nav", "fundNav", fundNavSection.id]
         );
 
-        row.fundNav = fundNavSection;
+        row.fundnav = fundNavSection;
         row.fundoverview = fundOverview;
       } else {
+        console.log("Updating existing fund nav", uploadedFile, row.fundnav.id);
         await db.query(
           `UPDATE components_component_fund_navs SET nav_history_link = $1 WHERE id = $2`,
-          [uploadedFile, row.fundNav.id]
+          [uploadedFile, row.fundnav.id]
         );
       }
     }

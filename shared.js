@@ -497,10 +497,10 @@ const processFolder = async (folder, allContents, type, db, processor) => {
         } else if (type === "msal") {
           await processor(records, dataRecord, uploadedFile, db);
         }
-      }
 
-      // Rate limiting to avoid overwhelming the database
-      await new Promise((resolve) => setTimeout(resolve, 5000));
+        // Rate limiting to avoid overwhelming the database
+        await new Promise((resolve) => setTimeout(resolve, 5000));
+      }
     }
   } else {
     // Process PCF and NAV files (require both CSV and XLSX)
@@ -574,9 +574,8 @@ const processFolder = async (folder, allContents, type, db, processor) => {
         } else if (type === "nav") {
           await processor(records, dataRecord, uploadedFile, db);
         }
+        await new Promise((resolve) => setTimeout(resolve, 5000));
       }
-
-      await new Promise((resolve) => setTimeout(resolve, 5000));
     }
   }
 };
