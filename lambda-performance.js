@@ -125,8 +125,7 @@ const processPerformance = async (records, doc, db) => {
           )
           WHERE NOT EXISTS (
             SELECT 1 FROM existing_performances ep
-            JOIN products p ON LOWER(p.ticker) = LOWER(ep.ticker)
-            WHERE ep.as_of_date = x.as_of_date AND LOWER(p.ticker) = LOWER(x.ticker)
+            WHERE ep.as_of_date = x.as_of_date AND LOWER(ep.ticker) = LOWER(x.ticker)
           )
           RETURNING id, as_of_date
         ),
@@ -207,13 +206,12 @@ const processPerformance = async (records, doc, db) => {
           )
           WHERE NOT EXISTS (
             SELECT 1 FROM existing_performances ep
-            JOIN products p ON LOWER(p.ticker) = LOWER(ep.ticker)
-            WHERE ep.as_of_date = x.as_of_date AND LOWER(p.ticker) = LOWER(x.ticker)
+            WHERE ep.as_of_date = x.as_of_date AND LOWER(ep.ticker) = LOWER(x.ticker)
           )
-          RETURNING id, as_of_date
+          RETURNING id, pp.as_of_date
         )
         INSERT INTO product_performances_product_lnk (product_performance_id, product_id)
-        SELECT id, p.id
+        SELECT combined_performances.id, p.id
         FROM (
           SELECT id, inserted_performances.as_of_date FROM inserted_performances
           UNION

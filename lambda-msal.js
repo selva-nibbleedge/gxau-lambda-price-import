@@ -16,6 +16,7 @@ const processMsal = async (records, doc, uploadedFile, db) => {
   try {
     const metalTickers = ["GOLD", "ETPMAG", "ETPMPD", "ETPMPM", "ETPMPT"];
 
+    let notes = "";
     const fundDownloads = (
       await db.query(
         `SELECT
@@ -53,7 +54,11 @@ const processMsal = async (records, doc, uploadedFile, db) => {
         WHERE p.ticker IN (${metalTickers.map((t) => `'${t}'`).join(",")})
         ORDER BY p.id;`
       )
-    ).rows[0];
+    ).rows;
+
+    if (fundDownloads.length < metalTickers.length) {
+      notes = `Product not found`;
+    }
 
     for (const fundDownload of fundDownloads) {
       console.log("fundDownload", fundDownload);
@@ -116,11 +121,7 @@ const processMsal = async (records, doc, uploadedFile, db) => {
 
     await db.query(
       `UPDATE daily_imports SET processed = true, notes = $1, updated_at = $2 WHERE document_id = $3`,
-      [
-        `Processed ${fundDownloads.length} fund downloads`,
-        new Date(),
-        doc.document_id,
-      ]
+      [notes, new Date(), doc.document_id]
     );
   } catch (e) {
     console.error("Error in processMsal:", e);

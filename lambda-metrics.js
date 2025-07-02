@@ -39,6 +39,7 @@ const processMetrics = async (record, doc, db) => {
     const date = getDateFromFileName(doc.file);
     console.log(`Processing metrics for ${ticker} dated ${date}`);
 
+    let notes = "";
     // Find the portfolio characteristics info card
     let portfolioCharacteristics = (
       await db.query(
@@ -97,6 +98,10 @@ const processMetrics = async (record, doc, db) => {
         [ticker]
       )
     ).rows;
+
+    if (portfolioCharacteristics.length === 0) {
+      notes = "No product found";
+    }
 
     for (const row of portfolioCharacteristics) {
       console.log("product", row);
@@ -223,9 +228,9 @@ const processMetrics = async (record, doc, db) => {
           Object.keys(metrics).findIndex((y) => y === item.label) + 1,
           item.id,
         ]);
-
+        console.log("orderParams", orderParams);
         await db.query(
-          `UPDATE components_component_info_list_cards_cmps SET "order" = v."order"
+          `UPDATE components_component_info_list_cards_cmps SET "order" = v."order"::integer
           FROM (VALUES ${values}) AS v("order", id)
           WHERE components_component_info_list_cards_cmps.cmp_id = v.id::integer
           `,
@@ -278,7 +283,7 @@ const processMetrics = async (record, doc, db) => {
         const newInfoItems = (
           await db.query(
             `INSERT INTO components_component_info_list_items (label, value_type, text_value, internal_id) 
-           VALUES ${infoItemValues} RETURNING id`,
+           VALUES ${infoItemValues} RETURNING id, label`,
             infoItemParams
           )
         ).rows;
@@ -301,6 +306,8 @@ const processMetrics = async (record, doc, db) => {
           Object.keys(metrics).findIndex((y) => y === item.label) + 1,
         ]);
 
+        console.log("linkParams", linkParams);
+
         await db.query(
           `INSERT INTO components_component_info_list_cards_cmps (entity_id, component_type, field, cmp_id, "order") 
            VALUES ${linkValues}`,
@@ -316,11 +323,7 @@ const processMetrics = async (record, doc, db) => {
 
     await db.query(
       `UPDATE daily_imports SET processed = true, notes = $1, updated_at = $2 WHERE document_id = $3`,
-      [
-        `Processed ${portfolioCharacteristics.length} portfolio characteristics`,
-        new Date(),
-        doc.document_id,
-      ]
+      [notes, new Date(), doc.document_id]
     );
 
     console.log(`Successfully processed metrics for ${ticker}`);

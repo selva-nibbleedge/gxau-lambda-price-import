@@ -19,6 +19,7 @@ const processNavHistory = async (records, doc, uploadedFile, db) => {
       throw new Error("Unable to extract ticker from file name");
     }
 
+    let notes = "";
     let fundNav = (
       await db.query(
         `SELECT 
@@ -72,6 +73,10 @@ const processNavHistory = async (records, doc, uploadedFile, db) => {
         [ticker]
       )
     ).rows;
+
+    if (fundNav.length === 0) {
+      notes = "Product not found";
+    }
 
     for (const row of fundNav) {
       console.log("row", row);
@@ -147,11 +152,7 @@ const processNavHistory = async (records, doc, uploadedFile, db) => {
 
     await db.query(
       `UPDATE daily_imports SET processed = true, notes = $1, updated_at = $2 WHERE document_id = $3`,
-      [
-        `Processed ${fundNav.length} fund nav history records`,
-        new Date(),
-        doc.document_id,
-      ]
+      [notes, new Date(), doc.document_id]
     );
   } catch (e) {
     console.error("Error in processNavHistory:", e);

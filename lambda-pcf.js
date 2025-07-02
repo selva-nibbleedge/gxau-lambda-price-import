@@ -163,7 +163,7 @@ const processPcf = async (records, doc, uploadedFile, db) => {
             RETURNING id
           )
           INSERT INTO product_pcfs_product_lnk (product_pcf_id, product_id)
-          SELECT id, ${pid}
+          SELECT combined_pcfs.id, ${pid}
           FROM (
             SELECT id FROM inserted_pcfs
             UNION

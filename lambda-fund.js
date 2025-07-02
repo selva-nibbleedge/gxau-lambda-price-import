@@ -60,8 +60,7 @@ const processFund = async (records, doc, db) => {
           )
           WHERE NOT EXISTS (
             SELECT 1 FROM existing_timeseries et 
-            JOIN products p ON LOWER(p.ticker) = LOWER(et.ticker)
-            WHERE et.valuation_date = x.valuation_date AND LOWER(p.ticker) = LOWER(x.ticker)
+            WHERE et.valuation_date = x.valuation_date AND LOWER(et.ticker) = LOWER(x.ticker)
           )
           RETURNING id, valuation_date
         ),
@@ -84,13 +83,12 @@ const processFund = async (records, doc, db) => {
           )
           WHERE pdt.id IN (
             SELECT et.id FROM existing_timeseries et 
-            JOIN products p ON LOWER(p.ticker) = LOWER(et.ticker)
-            WHERE et.valuation_date = x.valuation_date AND LOWER(p.ticker) = LOWER(x.ticker)
+            WHERE et.valuation_date = x.valuation_date AND LOWER(et.ticker) = LOWER(x.ticker)
           )
-          RETURNING id, valuation_date
+          RETURNING id, pdt.valuation_date
         )
         INSERT INTO product_daily_timeserieses_product_lnk (product_daily_timeseries_id, product_id)
-        SELECT id, p.id
+        SELECT combined_timeseries.id, p.id
         FROM (
           SELECT id, inserted_timeseries.valuation_date FROM inserted_timeseries
           UNION

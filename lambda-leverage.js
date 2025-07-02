@@ -30,6 +30,7 @@ const processLeverage = async (records, doc, db) => {
           exposure: record.exposure,
         }))
     );
+    let notes = "";
 
     if (leverageRecords.length > 0) {
       // Find the exposure info card
@@ -89,6 +90,10 @@ const processLeverage = async (records, doc, db) => {
           ORDER BY p.id;`
         )
       ).rows;
+
+      if (exposure.length < leverageRecords.length) {
+        notes = `Product not found`;
+      }
 
       for (const row of exposure) {
         console.log("row", row);
@@ -234,11 +239,7 @@ const processLeverage = async (records, doc, db) => {
 
     await db.query(
       `UPDATE daily_imports SET processed = true, notes = $1, updated_at = $2 WHERE document_id = $3`,
-      [
-        `Processed ${leverageRecords.length} leverage records`,
-        new Date(),
-        doc.document_id,
-      ]
+      [notes, new Date(), doc.document_id]
     );
   } catch (e) {
     console.error("Error in processLeverage:", e);

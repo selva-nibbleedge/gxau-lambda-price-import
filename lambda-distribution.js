@@ -97,10 +97,10 @@ const processDistribution = async (records, doc, db) => {
             SELECT ed.id FROM existing_distributions ed 
             WHERE ed.ex_date = x.ex_date AND LOWER(ed.ticker) = LOWER(x.ticker)
           )
-          RETURNING id, ex_date
+          RETURNING id, pd.ex_date
         )
         INSERT INTO product_distributions_product_lnk (product_distribution_id, product_id)
-        SELECT id, p.id
+        SELECT combined_distributions.id, p.id
         FROM (
           SELECT id, inserted_distributions.ex_date FROM inserted_distributions
           UNION
