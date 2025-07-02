@@ -20,6 +20,8 @@ const processLeverage = async (records, doc, db) => {
   try {
     const date = getDateFromFileName(doc.file);
 
+    const leverageRecords = [];
+
     for (const record of records) {
       if (!record.fundid) continue;
 
@@ -32,6 +34,13 @@ const processLeverage = async (records, doc, db) => {
 
       if (!product) continue;
 
+      leverageRecords.push({
+        ticker: record.fundid,
+        exposure: record.exposure,
+      });
+    }
+
+    if (leverageRecords.length > 0) {
       // Find the exposure info card
       let exposure = (
         await db.query(
@@ -85,9 +94,8 @@ const processLeverage = async (records, doc, db) => {
               LIMIT 1
             ) as fundOverview
           FROM products p
-          WHERE p.document_id = $1
-          ORDER BY p.id;`,
-          [product.document_id]
+          WHERE p.ticker IN (${leverageRecords.map((t) => `'${t}'`).join(",")})
+          ORDER BY p.id;`
         )
       ).rows;
 
