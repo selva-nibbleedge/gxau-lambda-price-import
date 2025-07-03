@@ -479,7 +479,7 @@ const processFolder = async (folder, allContents, type, db, processor) => {
       }
 
       // Rate limiting to avoid overwhelming the database
-      await new Promise((resolve) => setTimeout(resolve, 5000));
+      await new Promise((resolve) => setTimeout(resolve, 1000));
     }
   } else {
     // Process PCF and NAV files (require both CSV and XLSX)
@@ -551,7 +551,7 @@ const processFolder = async (folder, allContents, type, db, processor) => {
         }
       }
 
-      await new Promise((resolve) => setTimeout(resolve, 5000));
+      await new Promise((resolve) => setTimeout(resolve, 1000));
     }
   }
 };

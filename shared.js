@@ -499,7 +499,7 @@ const processFolder = async (folder, allContents, type, db, processor) => {
         }
 
         // Rate limiting to avoid overwhelming the database
-        await new Promise((resolve) => setTimeout(resolve, 5000));
+        await new Promise((resolve) => setTimeout(resolve, 1000));
       }
     }
   } else {
@@ -574,7 +574,7 @@ const processFolder = async (folder, allContents, type, db, processor) => {
         } else if (type === "nav") {
           await processor(records, dataRecord, uploadedFile, db);
         }
-        await new Promise((resolve) => setTimeout(resolve, 5000));
+        await new Promise((resolve) => setTimeout(resolve, 1000));
       }
     }
   }
