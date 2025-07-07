@@ -174,8 +174,6 @@ const processPcf = async (records, doc, uploadedFile, db) => {
           ON CONFLICT (product_pcf_id, product_id) DO NOTHING
         `;
 
-      console.log("query", query);
-
       await db.query(query);
 
       // Add note about bulk upsert completion
@@ -238,8 +236,9 @@ const processPcf = async (records, doc, uploadedFile, db) => {
                 LIMIT 1
               ) as fundOverview
             FROM products p
-            WHERE p.id IN (${product.map((p) => p.id).join(",")})
-            ORDER BY p.id;`
+            WHERE LOWER(p.ticker) = LOWER($1)
+            ORDER BY p.id;`,
+            [ticker]
           )
         ).rows;
 
@@ -284,7 +283,7 @@ const processPcf = async (records, doc, uploadedFile, db) => {
 
             // add the info card to the fund overview
             await db.query(
-              `INSERT INTO components_section_fund_overviews_cmps (entity_id, component_type, field, cmp_id, order) VALUES ($1, $2, $3, $4, $5)`,
+              `INSERT INTO components_section_fund_overviews_cmps (entity_id, component_type, field, cmp_id, "order") VALUES ($1, $2, $3, $4, $5)`,
               [
                 fundOverview.id,
                 "component.info-list-card",
@@ -331,7 +330,7 @@ const processPcf = async (records, doc, uploadedFile, db) => {
 
                 // add the info list item to the info card
                 await db.query(
-                  `INSERT INTO components_component_info_list_cards_cmps (entity_id, component_type, field, cmp_id, order) VALUES ($1, $2, $3, $4, $5)`,
+                  `INSERT INTO components_component_info_list_cards_cmps (entity_id, component_type, field, cmp_id, "order") VALUES ($1, $2, $3, $4, $5)`,
                   [
                     row.infocard.id,
                     "component.info-list-item",
@@ -356,7 +355,7 @@ const processPcf = async (records, doc, uploadedFile, db) => {
                 if (existingLink) {
                   await db.query(
                     `UPDATE components_component_links SET url = $1, label = $2, type = $3 WHERE id = $4`,
-                    [uploadedFile, "Download", "External", existingLink.id]
+                    [uploadedFile, "Download", "External", existingLink.cmp_id]
                   );
                 } else {
                   const link = (
@@ -406,7 +405,7 @@ const processPcf = async (records, doc, uploadedFile, db) => {
 
                 // add the info list item to the info card
                 await db.query(
-                  `INSERT INTO components_component_info_list_cards_cmps (entity_id, component_type, field, cmp_id, order) VALUES ($1, $2, $3, $4, $5)`,
+                  `INSERT INTO components_component_info_list_cards_cmps (entity_id, component_type, field, cmp_id, "order") VALUES ($1, $2, $3, $4, $5)`,
                   [
                     row.infocard.id,
                     "component.info-list-item",
@@ -431,7 +430,7 @@ const processPcf = async (records, doc, uploadedFile, db) => {
                 if (existingLink) {
                   await db.query(
                     `UPDATE components_component_links SET url = $1, label = $2, type = $3 WHERE id = $4`,
-                    [uploadedFile, "Download", "External", existingLink.id]
+                    [uploadedFile, "Download", "External", existingLink.cmp_id]
                   );
                 } else {
                   const link = (
