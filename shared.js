@@ -507,7 +507,16 @@ const processFolder = async (folder, allContents, type, db, processor) => {
     for (const [key, value] of Object.entries(fileGroups)) {
       const csvFile = value.find((file) => file.Key.endsWith(".csv"));
       const xlsxFile = value.find((file) => file.Key.endsWith(".xlsx"));
-      const file = csvFile || xlsxFile;
+      let file = csvFile || xlsxFile;
+      if (type === "pcf") {
+        const ticker = file.Key.split("/")[4].split("_")[1];
+        if (
+          ticker.toLowerCase() === "eeth" ||
+          ticker.toLowerCase() === "ebtc"
+        ) {
+          file = xlsxFile;
+        }
+      }
 
       if (!file) {
         console.log("No file found for group:", key);

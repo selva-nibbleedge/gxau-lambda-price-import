@@ -238,9 +238,8 @@ const processPcf = async (records, doc, uploadedFile, db) => {
                 LIMIT 1
               ) as fundOverview
             FROM products p
-            WHERE p.document_id = $1
-            ORDER BY p.id;`,
-            [product.document_id]
+            WHERE p.id IN (${product.map((p) => p.id).join(",")})
+            ORDER BY p.id;`
           )
         ).rows;
 
