@@ -67,8 +67,8 @@ const processPerformance = async (records, doc, db) => {
         WITH existing_performances AS (
           SELECT pp.id, pp.as_of_date, p.ticker
           FROM product_performances pp
-          JOIN product_performances_product_lnk pppl ON pp.id = pppl.product_performance_id
-          JOIN products p ON pppl.product_id = p.id
+          INNER JOIN product_performances_product_lnk pppl ON pp.id = pppl.product_performance_id
+          INNER JOIN products p ON pppl.product_id = p.id
         ),
         inserted_performances AS ( 
           INSERT INTO product_performances (
@@ -207,8 +207,8 @@ const processPerformance = async (records, doc, db) => {
             inception_td float,
             ticker text
           )
-          WHERE NOT EXISTS (
-            SELECT 1 FROM existing_performances ep
+          WHERE pp.id IN (
+            SELECT id FROM existing_performances ep
             WHERE ep.as_of_date = x.as_of_date AND LOWER(ep.ticker) = LOWER(x.ticker)
           )
           RETURNING id, pp.notes
