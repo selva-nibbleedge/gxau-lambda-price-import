@@ -4,6 +4,7 @@ const {
   readFilesFromS3,
   parseAsDate,
   safeParseFloat,
+  chunkArray,
 } = require("./shared");
 
 // S3 folder path for performance data
@@ -70,26 +71,9 @@ const processPerformance = async (records, doc, db) => {
           INNER JOIN product_performances_product_lnk pppl ON pp.id = pppl.product_performance_id
           INNER JOIN products p ON pppl.product_id = p.id
         ),
-        inserted_performances AS ( 
-          INSERT INTO product_performances (
-            document_id, as_of_date, one_month, three_month, ytd, one_year, three_year, five_year, ten_year, inception,
-            one_month_in, three_month_in, ytd_in, one_year_in, three_year_in, five_year_in, ten_year_in, inception_in,
-            one_month_te, three_month_te, ytd_te, one_year_te, three_year_te, five_year_te, ten_year_te, inception_te,
-            one_month_td, three_month_td, ytd_td, one_year_td, three_year_td, five_year_td, ten_year_td, inception_td,
-            notes,
-            created_at, updated_at, published_at
-          )
-          SELECT
-            gen_random_uuid(), x.as_of_date, x.one_month, x.three_month, x.ytd, x.one_year, x.three_year, x.five_year, x.ten_year, x.inception,
-            x.one_month_in, x.three_month_in, x.ytd_in, x.one_year_in, x.three_year_in, x.five_year_in, x.ten_year_in, x.inception_in,
-            x.one_month_te, x.three_month_te, x.ytd_te, x.one_year_te, x.three_year_te, x.five_year_te, x.ten_year_te, x.inception_te,
-            x.one_month_td, x.three_month_td, x.ytd_td, x.one_year_td, x.three_year_td, x.five_year_td, x.ten_year_td, x.inception_td,
-            x.ticker,
-            NOW(), NOW(), NOW()
-          FROM jsonb_to_recordset('${JSON.stringify(performanceRecords).replace(
-            /'/g,
-            "''"
-          )}') AS x(
+        performance_input AS (
+          SELECT *
+          FROM jsonb_to_recordset($1::jsonb) AS x(
             as_of_date timestamp,
             one_month float,
             three_month float,
@@ -125,10 +109,27 @@ const processPerformance = async (records, doc, db) => {
             inception_td float,
             ticker text
           )
-          WHERE NOT EXISTS (
-            SELECT 1 FROM existing_performances ep
-            WHERE ep.as_of_date = x.as_of_date AND LOWER(ep.ticker) = LOWER(x.ticker)
+        ),
+        inserted_performances AS ( 
+          INSERT INTO product_performances (
+            document_id, as_of_date, one_month, three_month, ytd, one_year, three_year, five_year, ten_year, inception,
+            one_month_in, three_month_in, ytd_in, one_year_in, three_year_in, five_year_in, ten_year_in, inception_in,
+            one_month_te, three_month_te, ytd_te, one_year_te, three_year_te, five_year_te, ten_year_te, inception_te,
+            one_month_td, three_month_td, ytd_td, one_year_td, three_year_td, five_year_td, ten_year_td, inception_td,
+            notes,
+            created_at, updated_at, published_at
           )
+          SELECT
+            gen_random_uuid(), x.as_of_date, x.one_month, x.three_month, x.ytd, x.one_year, x.three_year, x.five_year, x.ten_year, x.inception,
+            x.one_month_in, x.three_month_in, x.ytd_in, x.one_year_in, x.three_year_in, x.five_year_in, x.ten_year_in, x.inception_in,
+            x.one_month_te, x.three_month_te, x.ytd_te, x.one_year_te, x.three_year_te, x.five_year_te, x.ten_year_te, x.inception_te,
+            x.one_month_td, x.three_month_td, x.ytd_td, x.one_year_td, x.three_year_td, x.five_year_td, x.ten_year_td, x.inception_td,
+            x.ticker,
+            NOW(), NOW(), NOW()
+          FROM performance_input x
+          LEFT JOIN existing_performances ep
+            ON ep.as_of_date = x.as_of_date AND LOWER(ep.ticker) = LOWER(x.ticker)
+          WHERE ep.id IS NULL
           RETURNING id, notes
         ),
         updated_performances AS (
@@ -168,49 +169,10 @@ const processPerformance = async (records, doc, db) => {
             inception_td = x.inception_td,
             notes = x.ticker,
             updated_at = NOW()
-          FROM jsonb_to_recordset('${JSON.stringify(performanceRecords).replace(
-            /'/g,
-            "''"
-          )}') AS x(
-            as_of_date timestamp,
-            one_month float,
-            three_month float,
-            ytd float,
-            one_year float,
-            three_year float,
-            five_year float,
-            ten_year float,
-            inception float,
-            one_month_in float,
-            three_month_in float,
-            ytd_in float,
-            one_year_in float,
-            three_year_in float,
-            five_year_in float,
-            ten_year_in float,
-            inception_in float,
-            one_month_te float,
-            three_month_te float,
-            ytd_te float,
-            one_year_te float,
-            three_year_te float,
-            five_year_te float,
-            ten_year_te float,
-            inception_te float,
-            one_month_td float,
-            three_month_td float,
-            ytd_td float,
-            one_year_td float,
-            three_year_td float,
-            five_year_td float,
-            ten_year_td float,
-            inception_td float,
-            ticker text
-          )
-          WHERE pp.id IN (
-            SELECT id FROM existing_performances ep
-            WHERE ep.as_of_date = x.as_of_date AND LOWER(ep.ticker) = LOWER(x.ticker)
-          )
+          FROM performance_input x
+          LEFT JOIN existing_performances ep
+            ON ep.as_of_date = x.as_of_date AND LOWER(ep.ticker) = LOWER(x.ticker)
+          WHERE ep.id IS NOT NULL
           RETURNING id, pp.notes
         )
         INSERT INTO product_performances_product_lnk (product_performance_id, product_id)
@@ -224,7 +186,14 @@ const processPerformance = async (records, doc, db) => {
         ON CONFLICT (product_performance_id, product_id) DO NOTHING
       `;
 
-      await db.query(query);
+      if (performanceRecords.length > 500) {
+        const chunks = chunkArray(performanceRecords, 500);
+        for (const chunk of chunks) {
+          await db.query(query, [JSON.stringify(chunk)]);
+        }
+      } else {
+        await db.query(query, [JSON.stringify(performanceRecords)]);
+      }
       console.log(
         `Bulk upsert of ${performanceRecords.length} performance records completed`
       );
