@@ -75,7 +75,7 @@ const processFund = async (records, doc, db) => {
           FROM timeseries_input x
           LEFT JOIN existing_timeseries et ON et.valuation_date = x.valuation_date AND LOWER(et.ticker) = LOWER(x.ticker)
           WHERE et.id IS NOT NULL
-          RETURNING id, pdt.notes
+          RETURNING pdt.id, pdt.notes
         )
         INSERT INTO product_daily_timeserieses_product_lnk (product_daily_timeseries_id, product_id)
         SELECT combined_timeseries.id, p.id
