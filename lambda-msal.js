@@ -75,8 +75,8 @@ const processMsal = async (records, doc, uploadedFile, db) => {
         SELECT * FROM UNNEST($1::integer[], $2::text[], $3::text[], $4::integer[])`,
         [
           missingFundDownloads.map((x) => x.product_id),
-          "component.fund-downloads",
-          "documents",
+          missingFundDownloads.map(() => "component.fund-downloads"),
+          missingFundDownloads.map(() => "documents"),
           inserted.rows.map((x) => x.id),
         ]
       );
@@ -130,8 +130,8 @@ const processMsal = async (records, doc, uploadedFile, db) => {
       SELECT * FROM UNNEST($1::integer[], $2::text[], $3::text[], $4::integer[])`,
       [
         insertedFiles.map((x) => x.entityId),
-        "component.file",
-        "files",
+        insertedFiles.map(() => "component.file"),
+        insertedFiles.map(() => "files"),
         inserted.rows.map((x) => x.id),
       ]
     );

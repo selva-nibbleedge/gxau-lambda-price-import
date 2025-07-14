@@ -5,6 +5,7 @@ const {
   parseAsDate,
   safeParseFloat,
   safeParseInt,
+  chunkArray,
 } = require("./shared");
 
 // S3 folder path for fund data
@@ -40,6 +41,17 @@ const processFund = async (records, doc, db) => {
           FROM product_daily_timeserieses pdt
           JOIN product_daily_timeserieses_product_lnk pdtpl ON pdt.id = pdtpl.product_daily_timeseries_id
           JOIN products p ON pdtpl.product_id = p.id
+          WHERE pdt.created_at > NOW() - INTERVAL '7 days'
+        ),
+        timeseries_input AS (
+          SELECT *
+          FROM jsonb_to_recordset($1::jsonb) AS x(
+            valuation_date timestamp,
+            aum float,
+            nav float,
+            units integer,
+            ticker text
+          )
         ),
         inserted_timeseries AS (
           INSERT INTO product_daily_timeserieses (
@@ -47,20 +59,9 @@ const processFund = async (records, doc, db) => {
           )
           SELECT 
             gen_random_uuid(), x.valuation_date, x.aum, x.nav, x.units, x.ticker, NOW(), NOW(), NOW()
-          FROM jsonb_to_recordset('${JSON.stringify(timeseriesRecords).replace(
-            /'/g,
-            "''"
-          )}') AS x(
-            valuation_date timestamp,
-            aum float,
-            nav float,
-            units integer,
-            ticker text
-          )
-          WHERE NOT EXISTS (
-            SELECT 1 FROM existing_timeseries et 
-            WHERE et.valuation_date = x.valuation_date AND LOWER(et.ticker) = LOWER(x.ticker)
-          )
+          FROM timeseries_input x
+          LEFT JOIN existing_timeseries et ON et.valuation_date = x.valuation_date AND LOWER(et.ticker) = LOWER(x.ticker)
+          WHERE et.id IS NULL
           RETURNING id, notes
         ),
         updated_timeseries AS (
@@ -71,20 +72,9 @@ const processFund = async (records, doc, db) => {
             units = x.units,
             notes = x.ticker,
             updated_at = NOW()
-          FROM jsonb_to_recordset('${JSON.stringify(timeseriesRecords).replace(
-            /'/g,
-            "''"
-          )}') AS x(
-            valuation_date timestamp,
-            aum float,
-            nav float,
-            units integer,
-            ticker text
-          )
-          WHERE pdt.id IN (
-            SELECT et.id FROM existing_timeseries et 
-            WHERE et.valuation_date = x.valuation_date AND LOWER(et.ticker) = LOWER(x.ticker)
-          )
+          FROM timeseries_input x
+          LEFT JOIN existing_timeseries et ON et.valuation_date = x.valuation_date AND LOWER(et.ticker) = LOWER(x.ticker)
+          WHERE et.id IS NOT NULL
           RETURNING id, pdt.notes
         )
         INSERT INTO product_daily_timeserieses_product_lnk (product_daily_timeseries_id, product_id)
@@ -98,7 +88,14 @@ const processFund = async (records, doc, db) => {
         ON CONFLICT (product_daily_timeseries_id, product_id) DO NOTHING
       `;
 
-      await db.query(query);
+      if (timeseriesRecords.length > 500) {
+        const chunks = chunkArray(timeseriesRecords, 500);
+        for (const chunk of chunks) {
+          await db.query(query, [JSON.stringify(chunk)]);
+        }
+      } else {
+        await db.query(query, [JSON.stringify(timeseriesRecords)]);
+      }
       console.log(
         `Bulk upsert of ${timeseriesRecords.length} timeseries records completed`
       );

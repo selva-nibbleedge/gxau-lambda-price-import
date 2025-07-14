@@ -225,8 +225,8 @@ const processLeverage = async (records, doc, db) => {
       `,
         [
           insertItems.map((i) => i.entityId),
-          "component.info-list-item",
-          "infoList",
+          insertItems.map(() => "component.info-list-item"),
+          insertItems.map(() => "infoList"),
           insertedItems.rows.map((i) => i.id),
         ]
       );

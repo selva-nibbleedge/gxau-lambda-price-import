@@ -70,26 +70,11 @@ const processPcf = async (records, doc, uploadedFile, db) => {
             SELECT pp.id, pp.date, pp.name
             FROM product_pcfs pp
             JOIN product_pcfs_product_lnk ppl ON pp.id = ppl.product_pcf_id
-            WHERE ppl.product_id IN (${product.map((p) => p.id).join(",")})
+            WHERE ppl.product_id = ANY($1::integer[]) AND pp.date < NOW() - INTERVAL '7 days'
           ),
-          inserted_pcfs AS (
-            INSERT INTO product_pcfs (
-              document_id, date, name, isin, sedol, bloomberg_ticker, num_shares, 
-              local_ccy, local_ccy_price, market_value_base_ccy, weight, 
-              sector, country_region, issuer, num_contracts, 
-              notional_value_base_ccy, multiplier, security_type, 
-              num_contracts_amount, created_at, updated_at
-            )
-            SELECT 
-              gen_random_uuid(), x.date, x.name, x.isin, x.sedol, x.bloomberg_ticker, x.num_shares,
-              x.local_ccy, x.local_ccy_price, x.market_value_base_ccy, x.weight,
-              x.sector, x.country_region, x.issuer, x.num_contracts,
-              x.notional_value_base_ccy, x.multiplier, x.security_type,
-              x.num_contracts_amount, NOW(), NOW()
-            FROM jsonb_to_recordset('${JSON.stringify(pcfDataArray).replace(
-              /'/g,
-              "''"
-            )}') AS x(
+          pcf_input AS (
+            SELECT *
+            FROM jsonb_to_recordset($2::jsonb)  AS x(
               date timestamp,
               name text,
               isin text,
@@ -109,10 +94,24 @@ const processPcf = async (records, doc, uploadedFile, db) => {
               security_type text,
               num_contracts_amount float
             )
-            WHERE NOT EXISTS (
-              SELECT 1 FROM existing_pcfs ep 
-              WHERE ep.date = x.date AND ep.name = x.name
+          ),
+          inserted_pcfs AS (
+            INSERT INTO product_pcfs (
+              document_id, date, name, isin, sedol, bloomberg_ticker, num_shares, 
+              local_ccy, local_ccy_price, market_value_base_ccy, weight, 
+              sector, country_region, issuer, num_contracts, 
+              notional_value_base_ccy, multiplier, security_type, 
+              num_contracts_amount, created_at, updated_at
             )
+            SELECT 
+              gen_random_uuid(), x.date, x.name, x.isin, x.sedol, x.bloomberg_ticker, x.num_shares,
+              x.local_ccy, x.local_ccy_price, x.market_value_base_ccy, x.weight,
+              x.sector, x.country_region, x.issuer, x.num_contracts,
+              x.notional_value_base_ccy, x.multiplier, x.security_type,
+              x.num_contracts_amount, NOW(), NOW()
+            FROM pcf_input x
+            LEFT JOIN existing_pcfs ep ON ep.date = x.date AND ep.name = x.name
+            WHERE ep.id IS NULL
             RETURNING id, date, name
           ),
           updated_pcfs AS (
@@ -135,32 +134,9 @@ const processPcf = async (records, doc, uploadedFile, db) => {
               security_type = x.security_type,
               num_contracts_amount = x.num_contracts_amount,
               updated_at = NOW()
-            FROM jsonb_to_recordset('${JSON.stringify(pcfDataArray).replace(
-              /'/g,
-              "''"
-            )}') AS x(
-              date timestamp,
-              name text,
-              isin text,
-              sedol text,
-              bloomberg_ticker text,
-              num_shares float,
-              local_ccy text,
-              local_ccy_price float,
-              market_value_base_ccy integer,
-              weight float,
-              sector text,
-              country_region text,
-              issuer text,
-              num_contracts integer,
-              notional_value_base_ccy float,
-              multiplier integer,
-              security_type text,
-              num_contracts_amount float
-            )
-            WHERE pp.id IN (SELECT id FROM existing_pcfs)
-              AND pp.date = x.date 
-              AND pp.name = x.name
+            FROM pcf_input x
+            LEFT JOIN existing_pcfs ep ON ep.date = x.date AND ep.name = x.name
+            WHERE ep.id IS NOT NULL
             RETURNING id
           )
           INSERT INTO product_pcfs_product_lnk (product_pcf_id, product_id)
@@ -170,11 +146,24 @@ const processPcf = async (records, doc, uploadedFile, db) => {
             UNION
             SELECT id FROM updated_pcfs
           ) combined_pcfs
-          JOIN products p ON p.id IN (${product.map((p) => p.id).join(",")})
+          JOIN products p ON p.id = ANY($1::integer[])
           ON CONFLICT (product_pcf_id, product_id) DO NOTHING
         `;
 
-      await db.query(query);
+      if (pcfDataArray.length > 500) {
+        const chunks = chunkArray(pcfDataArray, 500);
+        for (const chunk of chunks) {
+          await db.query(query, [
+            product.map((p) => p.id),
+            JSON.stringify(chunk),
+          ]);
+        }
+      } else {
+        await db.query(query, [
+          product.map((p) => p.id),
+          JSON.stringify(pcfDataArray),
+        ]);
+      }
 
       // Add note about bulk upsert completion
       await db.query(
@@ -242,62 +231,70 @@ const processPcf = async (records, doc, uploadedFile, db) => {
           )
         ).rows;
 
-        for (const row of coinEntitlement) {
-          console.log("row", row);
-          if (!row.product_id) {
-            throw new Error(
-              `No product_id found when searching for coin entitlement`
-            );
-          }
+        const missingFundOverview = coinEntitlement.filter(
+          (x) => !x.fundoverview
+        );
+        if (missingFundOverview.length > 0) {
+          const inserted = await db.query(
+            `INSERT INTO components_section_fund_overviews (content)
+            SELECT '' FROM generate_series(1, $1)
+            RETURNING id
+          `,
+            [missingFundOverview.length]
+          );
 
-          if (!row.infocard) {
-            let fundOverview = row.fundoverview;
-            if (!fundOverview) {
-              // create a new fund overview
-              fundOverview = (
-                await db.query(
-                  `INSERT INTO components_section_fund_overviews (content) VALUES ($1) RETURNING *`,
-                  [""]
-                )
-              ).rows[0];
+          // map the fund overview to the product
+          missingFundOverview.forEach((row, i) => {
+            row.fundoverview = inserted.rows[i];
+          });
 
-              // add the fund overview to the product
-              await db.query(
-                `INSERT INTO products_cmps (entity_id, component_type, field, cmp_id) VALUES ($1, $2, $3, $4)`,
-                [
-                  row.product_id,
-                  "section.fund-overview",
-                  "fundOverview",
-                  fundOverview.id,
-                ]
-              );
-            }
+          // add the fund overview to the product
+          await db.query(
+            `INSERT INTO products_cmps (entity_id, component_type, field, cmp_id)
+            SELECT * FROM UNNEST($1::integer[], $2::text[], $3::text[], $4::integer[])`,
+            [
+              missingFundOverview.map((x) => x.product_id),
+              "section.fund-overview",
+              "fundOverview",
+              inserted.rows.map((x) => x.id),
+            ]
+          );
+        }
 
-            // create a new info card
-            const infoCard = (
-              await db.query(
-                `INSERT INTO components_component_info_list_cards (internal_id, heading, sub_heading) VALUES ($1, $2, $3) RETURNING *`,
-                ["coin-entitlement", "Coin Entitlement", "", []]
-              )
-            ).rows[0];
+        const missingInfoCard = coinEntitlement.filter((x) => !x.infocard);
+        if (missingInfoCard.length > 0) {
+          const inserted = await db.query(
+            `INSERT INTO components_component_info_list_cards (internal_id, heading, sub_heading)
+            SELECT 'coin-entitlement', 'Coin Entitlement', '' FROM generate_series(1, $1)
+            RETURNING id
+          `,
+            [missingInfoCard.length]
+          );
 
-            // add the info card to the fund overview
-            await db.query(
-              `INSERT INTO components_section_fund_overviews_cmps (entity_id, component_type, field, cmp_id, "order") VALUES ($1, $2, $3, $4, $5)`,
-              [
-                fundOverview.id,
-                "component.info-list-card",
-                "otherInfoList",
-                infoCard.id,
-                0,
-              ]
-            );
-
-            row.infocard = infoCard;
+          // map the info card to the product
+          missingInfoCard.forEach((row, i) => {
+            row.infocard = inserted.rows[i];
             row.infocard.info_list = [];
-            row.fundoverview = fundOverview;
-          }
+          });
 
+          // add the info card to the fund overview
+          await db.query(
+            `INSERT INTO components_section_fund_overviews_cmps (entity_id, component_type, field, cmp_id, "order")
+            SELECT * FROM UNNEST($1::integer[], $2::text[], $3::text[], $4::integer[], $5::integer[])`,
+            [
+              missingInfoCard.map((x) => x.product_id),
+              missingInfoCard.map(() => "component.info-list-card"),
+              missingInfoCard.map(() => "otherInfoList"),
+              inserted.rows.map((x) => x.id),
+              missingInfoCard.map(() => 0),
+            ]
+          );
+        }
+
+        const insertItems = [];
+        const updateItems = [];
+
+        for (const row of coinEntitlement) {
           if (ticker.toLowerCase() === "ebtc") {
             const record = records.find((x) =>
               Object.values(x).includes("BTC")
@@ -311,34 +308,19 @@ const processPcf = async (records, doc, uploadedFile, db) => {
                 infoItem.textValue = safeParseFloat(
                   record["__EMPTY_8"]
                 ).toFixed(8);
-                await db.query(
-                  `UPDATE components_component_info_list_items SET text_value = $1 WHERE id = $2`,
-                  [infoItem.textValue, infoItem.id]
-                );
+                updateItems.push({
+                  id: infoItem.id,
+                  textValue: infoItem.textValue,
+                });
               } else {
-                // create a new info list item
-                const newInfoItem = (
-                  await db.query(
-                    `INSERT INTO components_component_info_list_items (label, value_type, text_value) VALUES ($1, $2, $3) RETURNING *`,
-                    [
-                      "BTC",
-                      "Text",
-                      safeParseFloat(record["__EMPTY_8"]).toFixed(8),
-                    ]
-                  )
-                ).rows[0];
-
-                // add the info list item to the info card
-                await db.query(
-                  `INSERT INTO components_component_info_list_cards_cmps (entity_id, component_type, field, cmp_id, "order") VALUES ($1, $2, $3, $4, $5)`,
-                  [
-                    row.infocard.id,
-                    "component.info-list-item",
-                    "infoList",
-                    newInfoItem.id,
-                    row.infocard.info_list.length,
-                  ]
-                );
+                insertItems.push({
+                  label: "BTC",
+                  value_type: "Text",
+                  text_value: safeParseFloat(record["__EMPTY_8"]).toFixed(8),
+                  internal_id: "btc",
+                  entity_id: row.infocard.id,
+                  order: row.infocard.info_list.length,
+                });
               }
 
               // update the pcf
@@ -386,34 +368,19 @@ const processPcf = async (records, doc, uploadedFile, db) => {
                 infoItem.textValue = safeParseFloat(
                   record["__EMPTY_8"]
                 ).toFixed(8);
-                await db.query(
-                  `UPDATE components_component_info_list_items SET text_value = $1 WHERE id = $2`,
-                  [infoItem.textValue, infoItem.id]
-                );
+                updateItems.push({
+                  id: infoItem.id,
+                  textValue: infoItem.textValue,
+                });
               } else {
-                // create a new info list item
-                const newInfoItem = (
-                  await db.query(
-                    `INSERT INTO components_component_info_list_items (label, value_type, text_value) VALUES ($1, $2, $3) RETURNING *`,
-                    [
-                      "ETH",
-                      "Text",
-                      safeParseFloat(record["__EMPTY_8"]).toFixed(8),
-                    ]
-                  )
-                ).rows[0];
-
-                // add the info list item to the info card
-                await db.query(
-                  `INSERT INTO components_component_info_list_cards_cmps (entity_id, component_type, field, cmp_id, "order") VALUES ($1, $2, $3, $4, $5)`,
-                  [
-                    row.infocard.id,
-                    "component.info-list-item",
-                    "infoList",
-                    newInfoItem.id,
-                    row.infocard.info_list.length,
-                  ]
-                );
+                insertItems.push({
+                  label: "ETH",
+                  value_type: "Text",
+                  text_value: safeParseFloat(record["__EMPTY_8"]).toFixed(8),
+                  internal_id: "eth",
+                  entity_id: row.infocard.id,
+                  order: row.infocard.info_list.length,
+                });
               }
 
               // update the pcf
@@ -450,14 +417,48 @@ const processPcf = async (records, doc, uploadedFile, db) => {
             }
           }
         }
+
+        if (insertItems.length > 0) {
+          const inserted = await db.query(
+            `INSERT INTO components_component_info_list_items (label, value_type, text_value)
+            SELECT * FROM UNNEST($1::text[], $2::text[], $3::text[])`,
+            [
+              insertItems.map((x) => x.label),
+              insertItems.map(() => "Text"),
+              insertItems.map((x) => x.text_value),
+            ]
+          );
+
+          await db.query(
+            `INSERT INTO components_component_info_list_items_cmps (entity_id, component_type, field, cmp_id, "order")
+            SELECT * FROM UNNEST($1::integer[], $2::text[], $3::text[], $4::integer[], $5::integer[])`,
+            [
+              insertItems.map((x) => x.entity_id),
+              insertItems.map(() => "component.info-list-item"),
+              insertItems.map(() => "infoList"),
+              inserted.rows.map((x) => x.id),
+              insertItems.map((x) => x.order),
+            ]
+          );
+        }
+
+        if (updateItems.length > 0) {
+          await db.query(
+            `UPDATE components_component_info_list_items SET text_value = new_values.text_value
+            FROM (
+              SELECT UNNEST($1::integer[]) AS id, UNNEST($2::text[]) AS text_value
+            ) AS new_values
+            WHERE components_component_info_list_items.id = new_values.id
+            `,
+            [updateItems.map((x) => x.id), updateItems.map((x) => x.textValue)]
+          );
+        }
       }
     }
 
     await db.query(
-      `UPDATE products SET updated_at = $1, pcf = $2 WHERE id IN (${product
-        .map((p) => p.id)
-        .join(",")})`,
-      [new Date(), uploadedFile]
+      `UPDATE products SET updated_at = NOW(), pcf = $1 WHERE id = ANY($2::integer[])`,
+      [uploadedFile, product.map((p) => p.id)]
     );
 
     await db.query(

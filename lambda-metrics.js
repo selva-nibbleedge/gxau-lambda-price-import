@@ -248,8 +248,8 @@ const processMetrics = async (record, doc, db) => {
       `,
         [
           insertedItems.rows.map((x) => x.entityId),
-          "component.info-list-item",
-          "infoList",
+          insertItems.map(() => "component.info-list-item"),
+          insertItems.map(() => "infoList"),
           insertedItems.rows.map((x) => x.id),
           insertItems.map((x) => x.order),
         ]

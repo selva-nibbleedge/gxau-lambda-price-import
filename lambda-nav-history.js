@@ -181,8 +181,8 @@ const processNavHistory = async (records, doc, uploadedFile, db) => {
         SELECT * FROM UNNEST($1::integer[], $2::text[], $3::text[], $4::integer[])`,
         [
           insertedFundNavs.rows.map((x) => x.entityId),
-          "component.fund-nav",
-          "fundNav",
+          insertFundNavs.map(() => "component.fund-nav"),
+          insertFundNavs.map(() => "fundNav"),
           insertedFundNavs.rows.map((x) => x.id),
         ]
       );
