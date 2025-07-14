@@ -5,6 +5,7 @@ const {
   getDateFromFileName,
   safeParseFloat,
   safeParseInt,
+  chunkArray,
 } = require("./shared");
 
 // S3 folder path for PCF data
@@ -112,7 +113,7 @@ const processPcf = async (records, doc, uploadedFile, db) => {
             FROM pcf_input x
             LEFT JOIN existing_pcfs ep ON ep.date = x.date AND ep.name = x.name
             WHERE ep.id IS NULL
-            RETURNING id, date, name
+            RETURNING id
           ),
           updated_pcfs AS (
             UPDATE product_pcfs pp
@@ -137,14 +138,14 @@ const processPcf = async (records, doc, uploadedFile, db) => {
             FROM pcf_input x
             LEFT JOIN existing_pcfs ep ON ep.date = x.date AND ep.name = x.name
             WHERE ep.id IS NOT NULL
-            RETURNING id
+            RETURNING pp.id
           )
           INSERT INTO product_pcfs_product_lnk (product_pcf_id, product_id)
           SELECT combined_pcfs.id, p.id
           FROM (
-            SELECT id FROM inserted_pcfs
+            SELECT inserted_pcfs.id FROM inserted_pcfs
             UNION
-            SELECT id FROM updated_pcfs
+            SELECT updated_pcfs.id FROM updated_pcfs
           ) combined_pcfs
           JOIN products p ON p.id = ANY($1::integer[])
           ON CONFLICT (product_pcf_id, product_id) DO NOTHING
