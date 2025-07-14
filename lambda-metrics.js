@@ -44,57 +44,54 @@ const processMetrics = async (record, doc, db) => {
     let portfolioCharacteristics = (
       await db.query(
         `SELECT 
-          p.id as product_id,
-          p.ticker,
-          (
+            p.id AS product_id,
+            p.ticker,
+            infoCard.info_card,
+            fundOverview.fund_overview
+          FROM products p
+          LEFT JOIN LATERAL (
             SELECT json_build_object(
               'id', ilc.id,
               'heading', ilc.heading,
               'sub_heading', ilc.sub_heading,
               'internal_id', ilc.internal_id,
-              'info_list', COALESCE(
-                (SELECT json_agg(
-                  json_build_object(
-                    'id', ili.id,
-                    'label', ili.label,
-                    'value_type', ili.value_type,
-                    'text_value', ili.text_value,
-                    'internal_id', ili.internal_id
-                  ) ORDER BY ilcc.order
-                )
-                FROM components_component_info_list_cards_cmps ilcc
-                INNER JOIN components_component_info_list_items ili ON ilcc.cmp_id = ili.id
-                WHERE ilcc.entity_id = ilc.id 
-                  AND ilcc.component_type = 'component.info-list-item'
-                ), '[]'::json
-              )
-            )
+              'info_list', COALESCE(json_agg(json_build_object(
+                'id', ili.id,
+                'label', ili.label,
+                'value_type', ili.value_type,
+                'text_value', ili.text_value,
+                'internal_id', ili.internal_id
+              ) ORDER BY ilcc.order), '[]'::json)
+            ) AS info_card
             FROM products_cmps pc
             JOIN components_section_fund_overviews csfo ON pc.cmp_id = csfo.id
-            JOIN components_section_fund_overviews_cmps csfoc ON csfo.id = csfoc.entity_id 
+            JOIN components_section_fund_overviews_cmps csfoc ON csfo.id = csfoc.entity_id
             JOIN components_component_info_list_cards ilc ON csfoc.cmp_id = ilc.id
-            WHERE pc.entity_id = p.id 
-              AND pc.component_type = 'section.fund-overview' 
+            LEFT JOIN components_component_info_list_cards_cmps ilcc ON ilcc.entity_id = ilc.id AND ilcc.component_type = 'component.info-list-item'
+            LEFT JOIN components_component_info_list_items ili ON ilcc.cmp_id = ili.id
+            WHERE pc.entity_id = p.id
+              AND pc.component_type = 'section.fund-overview'
               AND pc.field = 'fundOverview'
               AND csfoc.component_type = 'component.info-list-card'
               AND (ilc.heading = 'Portfolio Characteristics' OR ilc.internal_id = 'portfolio-characteristics')
+            GROUP BY ilc.id, ilc.heading, ilc.sub_heading, ilc.internal_id
             LIMIT 1
-          ) as infoCard,
-          (
+          ) infoCard ON TRUE
+          LEFT JOIN LATERAL (
             SELECT json_build_object(
               'id', csfo.id,
               'content', csfo.content
-            )
+            ) AS fund_overview
             FROM products_cmps pc
             JOIN components_section_fund_overviews csfo ON pc.cmp_id = csfo.id
-            WHERE pc.entity_id = p.id 
-              AND pc.component_type = 'section.fund-overview' 
+            WHERE pc.entity_id = p.id
+              AND pc.component_type = 'section.fund-overview'
               AND pc.field = 'fundOverview'
             LIMIT 1
-          ) as fundOverview
-        FROM products p
-        WHERE p.ticker = $1
-        ORDER BY p.id;`,
+          ) fundOverview ON TRUE
+          WHERE p.ticker = $1
+          ORDER BY p.id;
+          `,
         [ticker]
       )
     ).rows;
@@ -103,140 +100,105 @@ const processMetrics = async (record, doc, db) => {
       notes = "No product found";
     }
 
-    for (const row of portfolioCharacteristics) {
-      console.log("product", row);
-      if (!row.product_id) {
-        throw new Error(
-          `No product_id found when searching for portfolio characteristics`
-        );
-      }
+    const missingFundOverviews = portfolioCharacteristics.filter(
+      (x) => !x.fundoverview
+    );
+    if (missingFundOverviews.length > 0) {
+      const inserted = await db.query(
+        `
+          INSERT INTO components_section_fund_overviews (content)
+          SELECT '' FROM generate_series(1, $1)
+          RETURNING id
+        `,
+        [missingFundOverviews.length]
+      );
 
-      if (!row.infocard) {
-        let fundOverview = row.fundoverview;
-        if (!fundOverview) {
-          // create a new fund overview
-          fundOverview = (
-            await db.query(
-              `INSERT INTO components_section_fund_overviews (content) VALUES ($1) RETURNING *`,
-              [""]
-            )
-          ).rows[0];
+      // Map back fundOverview to exposure records
+      missingFundOverviews.forEach((row, i) => {
+        row.fundoverview = inserted.rows[i];
+      });
 
-          // add the fund overview to the product
-          await db.query(
-            `INSERT INTO products_cmps (entity_id, component_type, field, cmp_id) VALUES ($1, $2, $3, $4)`,
-            [
-              row.product_id,
-              "section.fund-overview",
-              "fundOverview",
-              fundOverview.id,
-            ]
-          );
-        }
-
-        // create a new info card
-        const infoCard = (
-          await db.query(
-            `INSERT INTO components_component_info_list_cards (internal_id, heading, sub_heading) VALUES ($1, $2, $3) RETURNING *`,
-            [
-              "portfolio-characteristics",
-              "Portfolio Characteristics",
-              "Data as of " +
-                (date
-                  ? date.toLocaleDateString("en-AU", {
-                      day: "numeric",
-                      month: "short",
-                      year: "numeric",
-                    })
-                  : new Date().toLocaleDateString("en-AU", {
-                      day: "numeric",
-                      month: "short",
-                      year: "numeric",
-                    })),
-              [],
-            ]
+      // Batch insert into products_cmps
+      await db.query(
+        `
+          INSERT INTO products_cmps (entity_id, component_type, field, cmp_id)
+          SELECT * FROM UNNEST(
+            $1::integer[], $2::text[], $3::text[], $4::integer[]
           )
-        ).rows[0];
+        `,
+        [
+          missingFundOverviews.map((r) => r.product_id),
+          missingFundOverviews.map(() => "section.fund-overview"),
+          missingFundOverviews.map(() => "fundOverview"),
+          inserted.rows.map((r) => r.id),
+        ]
+      );
+    }
 
-        // add the info card to the fund overview
-        await db.query(
-          `INSERT INTO components_section_fund_overviews_cmps (entity_id, component_type, field, cmp_id, order) VALUES ($1, $2, $3, $4, $5)`,
-          [
-            fundOverview.id,
-            "component.info-list-card",
-            "otherInfoList",
-            infoCard.id,
-            0,
-          ]
-        );
+    const missingInfoCards = portfolioCharacteristics.filter(
+      (x) => !x.infocard
+    );
+    const dateStr = (date ? date : new Date()).toLocaleDateString("en-AU", {
+      day: "numeric",
+      month: "short",
+      year: "numeric",
+    });
 
-        row.infocard = infoCard;
+    if (missingInfoCards.length > 0) {
+      const inserted = await db.query(
+        `
+          INSERT INTO components_component_info_list_cards (internal_id, heading, sub_heading)
+          SELECT 'portfolio-characteristics', 'Portfolio Characteristics', $1 FROM generate_series(1, $2)
+          RETURNING id
+        `,
+        [`Data as of ${dateStr}`, missingInfoCards.length]
+      );
+
+      missingInfoCards.forEach((row, i) => {
+        row.infocard = inserted.rows[i];
         row.infocard.info_list = [];
-        row.fundoverview = fundOverview;
-      } else {
-        // update the info card
-        await db.query(
-          `UPDATE components_component_info_list_cards SET sub_heading = $1 WHERE id = $2`,
-          [
-            "Data as of " +
-              (date
-                ? date.toLocaleDateString("en-AU", {
-                    day: "numeric",
-                    month: "short",
-                    year: "numeric",
-                  })
-                : new Date().toLocaleDateString("en-AU", {
-                    day: "numeric",
-                    month: "short",
-                    year: "numeric",
-                  })),
-            row.infocard.id,
-          ]
-        );
-      }
+      });
 
+      // Add info card to fund overview
+      await db.query(
+        `
+          INSERT INTO components_section_fund_overviews_cmps (entity_id, component_type, field, cmp_id)
+          SELECT * FROM UNNEST($1::integer[], $2::text[], $3::text[], $4::integer[])
+        `,
+        [
+          missingInfoCards.map((r) => r.fundoverview.id),
+          missingInfoCards.map(() => "component.info-list-card"),
+          missingInfoCards.map(() => "otherInfoList"),
+          inserted.rows.map((r) => r.id),
+        ]
+      );
+    }
+
+    const updatedInfoCards = portfolioCharacteristics.filter((x) => x.infocard);
+    if (updatedInfoCards.length > 0) {
+      await db.query(
+        `UPDATE components_component_info_list_cards SET sub_heading = $1 WHERE id = ANY($2::integer[])`,
+        [`Data as of ${dateStr}`, updatedInfoCards.map((x) => x.infocard.id)]
+      );
+    }
+
+    const insertItems = [];
+    const updateItems = [];
+    const deleteItems = [];
+
+    for (const row of portfolioCharacteristics) {
       // for each info list item, update the text value with the metric
       const infoItemsToUpdate = (row.infocard.info_list || []).filter((x) =>
         Object.keys(metrics).includes(x.label)
       );
-      for (const item of infoItemsToUpdate) {
-        item.textValue = metrics[item.label].toString();
-      }
-
-      // update the info list items
-      if (infoItemsToUpdate.length > 0) {
-        const values = infoItemsToUpdate
-          .map((item, index) => `($${index * 2 + 1}, $${index * 2 + 2})`)
-          .join(", ");
-
-        const params = infoItemsToUpdate.flatMap((item) => [
-          item.textValue,
-          item.id,
-        ]);
-
-        await db.query(
-          `
-          UPDATE components_component_info_list_items 
-          SET text_value = v.text_value
-          FROM (VALUES ${values}) AS v(text_value, id)
-          WHERE components_component_info_list_items.id = v.id::integer
-        `,
-          params
-        );
-
-        const orderParams = infoItemsToUpdate.flatMap((item) => [
-          Object.keys(metrics).findIndex((y) => y === item.label) + 1,
-          item.id,
-        ]);
-        console.log("orderParams", orderParams);
-        await db.query(
-          `UPDATE components_component_info_list_cards_cmps SET "order" = v."order"::integer
-          FROM (VALUES ${values}) AS v("order", id)
-          WHERE components_component_info_list_cards_cmps.cmp_id = v.id::integer
-          `,
-          orderParams
-        );
-      }
+      updateItems.push([
+        ...infoItemsToUpdate.map((x) => {
+          return {
+            id: x.id,
+            textValue: metrics[x.label].toString(),
+          };
+        }),
+      ]);
 
       // remove the info list items that are no longer in the metrics
       const infoItemsToRemove = (row.infocard.info_list || []).filter(
@@ -244,16 +206,7 @@ const processMetrics = async (record, doc, db) => {
           !Object.keys(metrics).includes(x.label) &&
           x.label.toLowerCase() !== "date"
       );
-      if (infoItemsToRemove.length > 0) {
-        const deleteIds = infoItemsToRemove.map((x) => x.id);
-        const placeholders = deleteIds
-          .map((_, index) => `$${index + 1}`)
-          .join(", ");
-        await db.query(
-          `DELETE FROM components_component_info_list_items WHERE id IN (${placeholders})`,
-          deleteIds
-        );
-      }
+      deleteItems.push(infoItemsToRemove.map((x) => x.id));
 
       const infoItemsToAdd = Object.keys(metrics).filter(
         (x) =>
@@ -261,65 +214,71 @@ const processMetrics = async (record, doc, db) => {
           x.toLowerCase() !== "date"
       );
 
-      // add the info list items that are new
-      if (infoItemsToAdd.length > 0) {
-        // Insert new info items using VALUES clause
-        const infoItemValues = infoItemsToAdd
-          .map(
-            (item, index) =>
-              `($${index * 4 + 1}, $${index * 4 + 2}, $${index * 4 + 3}, $${
-                index * 4 + 4
-              })`
-          )
-          .join(", ");
-
-        const infoItemParams = infoItemsToAdd.flatMap((x) => [
-          x,
-          "Text",
-          metrics[x].toString(),
-          x.toLowerCase().replace(" ", "-"),
-        ]);
-
-        const newInfoItems = (
-          await db.query(
-            `INSERT INTO components_component_info_list_items (label, value_type, text_value, internal_id) 
-           VALUES ${infoItemValues} RETURNING id, label`,
-            infoItemParams
-          )
-        ).rows;
-
-        // add the info list items to the info card using VALUES clause
-        const linkValues = newInfoItems
-          .map(
-            (item, index) =>
-              `($${index * 5 + 1}, $${index * 5 + 2}, $${index * 5 + 3}, $${
-                index * 5 + 4
-              }, $${index * 5 + 5})`
-          )
-          .join(", ");
-
-        const linkParams = newInfoItems.flatMap((item, index) => [
-          row.infocard.id,
-          "component.info-list-item",
-          "infoList",
-          item.id,
-          Object.keys(metrics).findIndex((y) => y === item.label) + 1,
-        ]);
-
-        console.log("linkParams", linkParams);
-
-        await db.query(
-          `INSERT INTO components_component_info_list_cards_cmps (entity_id, component_type, field, cmp_id, "order") 
-           VALUES ${linkValues}`,
-          linkParams
-        );
-      }
-
-      await db.query(`UPDATE products SET updated_at = $1 WHERE id = $2`, [
-        new Date(),
-        row.product_id,
+      insertItems.push([
+        ...infoItemsToAdd.map((x) => {
+          return {
+            label: x,
+            valueType: "Text",
+            textValue: metrics[x].toString(),
+            internalId: x.toLowerCase().replace(" ", "-"),
+            entityId: row.infocard.id,
+            order: Object.keys(metrics).findIndex((y) => y === x) + 1,
+          };
+        }),
       ]);
     }
+    if (insertItems.length > 0) {
+      const insertedItems = await db.query(
+        `INSERT INTO components_component_info_list_items (label, value_type, text_value, internal_id)
+        SELECT * FROM UNNEST($1::text[], $2::text[], $3::text[], $4::text[])
+        RETURNING id
+      `,
+        [
+          insertItems.map((x) => x.label),
+          insertItems.map((x) => x.valueType),
+          insertItems.map((x) => x.textValue),
+          insertItems.map((x) => x.internalId),
+        ]
+      );
+
+      // add the info list items to the info card
+      await db.query(
+        `INSERT INTO components_component_info_list_cards_cmps (entity_id, component_type, field, cmp_id, "order")
+        SELECT * FROM UNNEST($1::integer[], $2::text[], $3::text[], $4::integer[], $5::integer[])
+      `,
+        [
+          insertedItems.rows.map((x) => x.entityId),
+          "component.info-list-item",
+          "infoList",
+          insertedItems.rows.map((x) => x.id),
+          insertItems.map((x) => x.order),
+        ]
+      );
+    }
+
+    if (updateItems.length > 0) {
+      await db.query(
+        `UPDATE components_component_info_list_items SET text_value = new_values.text_value
+        FROM (
+          SELECT UNNEST($1::integer[]) AS id, UNNEST($2::text[]) AS text_value
+        ) AS new_values
+        WHERE components_component_info_list_items.id = new_values.id
+      `,
+        [updateItems.map((x) => x.id), updateItems.map((x) => x.textValue)]
+      );
+    }
+
+    if (deleteItems.length > 0) {
+      await db.query(
+        `DELETE FROM components_component_info_list_items WHERE id = ANY($1::integer[])`,
+        [deleteItems.flat()]
+      );
+    }
+
+    await db.query(
+      `UPDATE products SET updated_at = NOW() WHERE id = ANY($1::integer[])`,
+      [portfolioCharacteristics.map((x) => x.product_id)]
+    );
 
     await db.query(
       `UPDATE daily_imports SET processed = true, notes = $1, updated_at = $2 WHERE document_id = $3`,

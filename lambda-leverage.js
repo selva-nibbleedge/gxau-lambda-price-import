@@ -164,6 +164,14 @@ const processLeverage = async (records, doc, db) => {
         );
       }
 
+      const updatedInfoCards = exposure.filter((r) => r.infocard);
+      if (updatedInfoCards.length > 0) {
+        await db.query(
+          `UPDATE components_component_info_list_cards SET sub_heading = $1 WHERE id = ANY($2::integer[])`,
+          [`Data as of ${dateStr}`, updatedInfoCards.map((x) => x.infocard.id)]
+        );
+      }
+
       const insertItems = [];
       const updateItems = [];
 
