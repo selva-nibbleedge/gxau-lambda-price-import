@@ -94,6 +94,7 @@ const processLeverage = async (records, doc, db) => {
         notes = `Product not found`;
       }
 
+      console.log(exposure);
       const missingFundOverviews = exposure.filter((r) => !r.fundoverview);
       if (missingFundOverviews.length > 0) {
         const inserted = await db.query(
@@ -277,7 +278,12 @@ exports.handler = async (event) => {
     await client.query("SELECT 1");
     console.log("Database connection successful");
     const db = createDbConnection(client);
-    await readFilesFromS3(LEVERAGE_FOLDER_PATH, db, processLeverage);
+    await readFilesFromS3(
+      LEVERAGE_FOLDER_PATH,
+      db,
+      processLeverage,
+      event.syncId
+    );
 
     return {
       statusCode: 200,

@@ -21,6 +21,7 @@ const AWS = require("aws-sdk");
 const { Pool } = require("pg");
 const { parse } = require("csv-parse");
 const XLSX = require("xlsx");
+const { v4: uuidv4 } = require("uuid");
 
 // AWS S3 client for accessing price data bucket
 const s3Client = new AWS.S3({
@@ -66,11 +67,7 @@ const getDbPool = () => {
  * Uses a simple implementation compatible with PostgreSQL
  */
 const generateUuid = () => {
-  return "xxxxxxxx-xxxx-4xxx-yxxx-xxxxxxxxxxxx".replace(/[xy]/g, function (c) {
-    const r = (Math.random() * 16) | 0;
-    const v = c == "x" ? r : (r & 0x3) | 0x8;
-    return v.toString(16);
-  });
+  return uuidv4();
 };
 
 const createDbConnection = (client) => {
@@ -301,8 +298,9 @@ const downloadCsv = async (path, doc, uploadToMedia = false) => {
  * Reads and processes files from a specific S3 prefix
  * Handles file listing, grouping, and processing logic
  */
-const readFilesFromS3 = async (prefix, db, processor) => {
+const readFilesFromS3 = async (prefix, db, processor, syncId) => {
   try {
+    const importId = syncId || generateUuid();
     const type = prefix.split("/").length >= 3 ? prefix.split("/")[2] : null;
     if (!type) throw new Error(`Prefix is not valid: ${prefix}`);
 
@@ -339,7 +337,7 @@ const readFilesFromS3 = async (prefix, db, processor) => {
       console.log("Creating file list record");
       listRecord = (
         await db.query(
-          `INSERT INTO daily_imports (document_id, type, date, notes, data, processed, created_at, updated_at, published_at) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9) RETURNING *`,
+          `INSERT INTO daily_imports (document_id, type, date, notes, data, processed, created_at, updated_at, published_at, sync_id) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10) RETURNING *`,
           [
             generateUuid(),
             type,
@@ -357,6 +355,7 @@ const readFilesFromS3 = async (prefix, db, processor) => {
             new Date(),
             new Date(),
             new Date(),
+            importId,
           ]
         )
       ).rows[0];
@@ -364,7 +363,7 @@ const readFilesFromS3 = async (prefix, db, processor) => {
       console.log("Updating file list record");
       listRecord = (
         await db.query(
-          `UPDATE daily_imports SET date = $1, data = $2, updated_at = $3, published_at = $4 WHERE document_id = $5 RETURNING *`,
+          `UPDATE daily_imports SET date = $1, data = $2, sync_id = $3, updated_at = NOW(), published_at = NOW() WHERE document_id = $4 RETURNING *`,
           [
             new Date(new Date().setHours(0, 0, 0, 0)),
             JSON.stringify(
@@ -375,8 +374,7 @@ const readFilesFromS3 = async (prefix, db, processor) => {
                 .map((obj) => obj.Key)
                 .filter(Boolean)
             ),
-            new Date(),
-            new Date(),
+            importId,
             listRecord.document_id,
           ]
         )

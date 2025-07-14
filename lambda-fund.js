@@ -131,7 +131,7 @@ exports.handler = async (event) => {
     await client.query("SELECT 1");
     console.log("Database connection successful");
     const db = createDbConnection(client);
-    await readFilesFromS3(FUND_FOLDER_PATH, db, processFund);
+    await readFilesFromS3(FUND_FOLDER_PATH, db, processFund, event.syncId);
 
     return {
       statusCode: 200,
