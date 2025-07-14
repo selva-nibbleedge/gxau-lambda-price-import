@@ -173,7 +173,7 @@ const processPerformance = async (records, doc, db) => {
           LEFT JOIN existing_performances ep
             ON ep.as_of_date = x.as_of_date AND LOWER(ep.ticker) = LOWER(x.ticker)
           WHERE ep.id IS NOT NULL
-          RETURNING id, pp.notes
+          RETURNING pp.id, pp.notes
         )
         INSERT INTO product_performances_product_lnk (product_performance_id, product_id)
         SELECT combined_performances.id, p.id
