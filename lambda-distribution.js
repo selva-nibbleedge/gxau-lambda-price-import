@@ -4,6 +4,7 @@ const {
   readFilesFromS3,
   parseAsDate,
   safeParseFloat,
+  chunkArray,
 } = require("./shared");
 
 // S3 folder path for distribution data
@@ -32,7 +33,7 @@ const processDistribution = async (records, doc, db) => {
           net_amount: safeParseFloat(record.netamount),
           franking_level: safeParseFloat(record.frankinglevel),
           type: record.type,
-          ticker: record.fundid,
+          ticker: record.fundid.toUpperCase(),
         }))
     );
 
@@ -45,17 +46,9 @@ const processDistribution = async (records, doc, db) => {
           JOIN product_distributions_product_lnk pdpl ON pd.id = pdpl.product_distribution_id
           JOIN products p ON pdpl.product_id = p.id
         ),
-        inserted_distributions AS (
-          INSERT INTO product_distributions (
-            document_id, announce_date, ex_date, record_date, pay_date, 
-            net_amount, franking_level, type, notes, created_at, updated_at, published_at
-          )
-          SELECT 
-            gen_random_uuid(), x.announce_date, x.ex_date, x.record_date, x.pay_date,
-            x.net_amount, x.franking_level, x.type, x.ticker, NOW(), NOW(), NOW()
-          FROM jsonb_to_recordset('${JSON.stringify(
-            distributionRecords
-          ).replace(/'/g, "''")}') AS x(
+        distribution_input AS (
+          SELECT *
+          FROM jsonb_to_recordset($1::jsonb) AS x(
             announce_date timestamp,
             ex_date timestamp,
             record_date timestamp,
@@ -65,10 +58,19 @@ const processDistribution = async (records, doc, db) => {
             type text,
             ticker text
           )
-          WHERE NOT EXISTS (
-            SELECT 1 FROM existing_distributions ed
-            WHERE ed.ex_date = x.ex_date AND LOWER(ed.ticker) = LOWER(x.ticker)
+        ),
+        inserted_distributions AS (
+          INSERT INTO product_distributions (
+            document_id, announce_date, ex_date, record_date, pay_date, 
+            net_amount, franking_level, type, notes, created_at, updated_at, published_at
           )
+          SELECT 
+            gen_random_uuid(), x.announce_date, x.ex_date, x.record_date, x.pay_date,
+            x.net_amount, x.franking_level, x.type, x.ticker, NOW(), NOW(), NOW()
+          FROM distribution_input x
+          LEFT JOIN existing_distributions ed
+            ON ed.ex_date = x.ex_date AND ed.ticker = x.ticker
+          WHERE ed.id IS NULL
           RETURNING id, notes
         ),
         updated_distributions AS (
@@ -82,21 +84,10 @@ const processDistribution = async (records, doc, db) => {
             type = x.type,
             notes = x.ticker,
             updated_at = NOW()
-          FROM jsonb_to_recordset('${JSON.stringify(
-            distributionRecords
-          ).replace(/'/g, "''")}') AS x(
-            announce_date timestamp,
-            ex_date timestamp,
-            record_date timestamp,
-            pay_date timestamp,
-            net_amount float,
-            franking_level float,
-            type text,
-            ticker text
-          )
+          FROM distribution_input x
           WHERE pd.id IN (
             SELECT ed.id FROM existing_distributions ed 
-            WHERE ed.ex_date = x.ex_date AND LOWER(ed.ticker) = LOWER(x.ticker)
+            WHERE ed.ex_date = x.ex_date AND ed.ticker = x.ticker
           )
           RETURNING id, pd.notes
         )
@@ -107,11 +98,18 @@ const processDistribution = async (records, doc, db) => {
           UNION
           SELECT id, updated_distributions.notes FROM updated_distributions
         ) combined_distributions
-        JOIN products p ON LOWER(p.ticker) = LOWER(combined_distributions.notes)
+        JOIN products p ON p.ticker = combined_distributions.notes
         ON CONFLICT (product_distribution_id, product_id) DO NOTHING
       `;
 
-      await db.query(query);
+      if (distributionRecords.length > 500) {
+        const chunks = chunkArray(distributionRecords, 500);
+        for (const chunk of chunks) {
+          await db.query(query, [JSON.stringify(chunk)]);
+        }
+      } else {
+        await db.query(query, [JSON.stringify(distributionRecords)]);
+      }
       console.log(
         `Bulk upsert of ${distributionRecords.length} distribution records completed`
       );

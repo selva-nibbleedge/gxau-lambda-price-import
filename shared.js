@@ -243,6 +243,17 @@ const safeParseInt = (value) => {
 };
 
 /**
+ * Chunks an array into smaller arrays of a specified size
+ */
+const chunkArray = (array, size) => {
+  const result = [];
+  for (let i = 0; i < array.length; i += size) {
+    result.push(array.slice(i, i + size));
+  }
+  return result;
+};
+
+/**
  * Downloads and processes CSV/XLSX files from S3
  * Optionally uploads files to media bucket for public access
  */
@@ -598,4 +609,5 @@ module.exports = {
   parseAsDate,
   safeParseFloat,
   safeParseInt,
+  chunkArray,
 };

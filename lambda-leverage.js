@@ -26,215 +26,221 @@ const processLeverage = async (records, doc, db) => {
       ...records
         .filter((record) => record.fundid)
         .map((record) => ({
-          ticker: record.fundid,
+          ticker: record.fundid.toUpperCase(),
           exposure: record.exposure,
         }))
     );
+    const tickers = leverageRecords.map((t) => t.ticker);
     let notes = "";
 
     if (leverageRecords.length > 0) {
       // Find the exposure info card
-      let exposure = (
-        await db.query(
-          `SELECT 
-            p.id as product_id,
+      let exposure = (await db.query(
+        `SELECT 
+            p.id AS product_id,
             p.ticker,
-            (
-              SELECT json_build_object(
-                'id', ilc.id,
-                'heading', ilc.heading,
-                'sub_heading', ilc.sub_heading,
-                'internal_id', ilc.internal_id,
-                'info_list', COALESCE(
-                  (SELECT json_agg(
-                    json_build_object(
-                      'id', ili.id,
-                      'label', ili.label,
-                      'value_type', ili.value_type,
-                      'text_value', ili.text_value,
-                      'internal_id', ili.internal_id
-                    ) ORDER BY ilcc.order
-                  )
-                  FROM components_component_info_list_cards_cmps ilcc
-                  INNER JOIN components_component_info_list_items ili ON ilcc.cmp_id = ili.id
-                  WHERE ilcc.entity_id = ilc.id 
-                    AND ilcc.component_type = 'component.info-list-item'
-                  ), '[]'::json
-                )
-              )
-              FROM products_cmps pc
-              JOIN components_section_fund_overviews csfo ON pc.cmp_id = csfo.id
-              JOIN components_section_fund_overviews_cmps csfoc ON csfo.id = csfoc.entity_id 
-              JOIN components_component_info_list_cards ilc ON csfoc.cmp_id = ilc.id
-              WHERE pc.entity_id = p.id 
-                AND pc.component_type = 'section.fund-overview' 
-                AND pc.field = 'fundOverview'
-                AND csfoc.component_type = 'component.info-list-card'
-                AND (ilc.heading = 'Exposure' OR ilc.internal_id = 'exposure')
-              LIMIT 1
-            ) as infoCard,
-            (
-              SELECT json_build_object(
-                'id', csfo.id,
-                'content', csfo.content
-              )
-              FROM products_cmps pc
-              JOIN components_section_fund_overviews csfo ON pc.cmp_id = csfo.id
-              WHERE pc.entity_id = p.id 
-                AND pc.component_type = 'section.fund-overview' 
-                AND pc.field = 'fundOverview'
-              LIMIT 1
-            ) as fundOverview
+            info_card.infoCard,
+            fund_overview.fundOverview
           FROM products p
-          WHERE p.ticker IN (${leverageRecords
-            .map((t) => `'${t.ticker}'`)
-            .join(",")})
+          LEFT JOIN LATERAL (
+            SELECT json_build_object(
+              'id', ilc.id,
+              'heading', ilc.heading,
+              'sub_heading', ilc.sub_heading,
+              'internal_id', ilc.internal_id,
+              'info_list', COALESCE(json_agg(
+                json_build_object(
+                  'id', ili.id,
+                  'label', ili.label,
+                  'value_type', ili.value_type,
+                  'text_value', ili.text_value,
+                  'internal_id', ili.internal_id
+                ) ORDER BY ilcc.order
+              ) FILTER (WHERE ili.id IS NOT NULL), '[]'::json)
+            ) AS infoCard
+            FROM products_cmps pc
+            JOIN components_section_fund_overviews csfo ON pc.cmp_id = csfo.id
+            JOIN components_section_fund_overviews_cmps csfoc ON csfo.id = csfoc.entity_id 
+            JOIN components_component_info_list_cards ilc ON csfoc.cmp_id = ilc.id
+            LEFT JOIN components_component_info_list_cards_cmps ilcc 
+              ON ilcc.entity_id = ilc.id AND ilcc.component_type = 'component.info-list-item'
+            LEFT JOIN components_component_info_list_items ili ON ilcc.cmp_id = ili.id
+            WHERE pc.entity_id = p.id
+              AND pc.component_type = 'section.fund-overview'
+              AND pc.field = 'fundOverview'
+              AND csfoc.component_type = 'component.info-list-card'
+              AND (ilc.heading = 'Exposure' OR ilc.internal_id = 'exposure')
+            GROUP BY ilc.id
+            LIMIT 1
+          ) info_card ON TRUE
+          LEFT JOIN LATERAL (
+            SELECT json_build_object(
+              'id', csfo.id,
+              'content', csfo.content
+            ) AS fundOverview
+            FROM products_cmps pc
+            JOIN components_section_fund_overviews csfo ON pc.cmp_id = csfo.id
+            WHERE pc.entity_id = p.id
+              AND pc.component_type = 'section.fund-overview'
+              AND pc.field = 'fundOverview'
+            LIMIT 1
+          ) fund_overview ON TRUE
+          WHERE p.ticker = ANY($1::text[])
           ORDER BY p.id;`
-        )
-      ).rows;
+      ),
+      [tickers]).rows;
 
       if (exposure.length < leverageRecords.length) {
         notes = `Product not found`;
       }
 
-      for (const row of exposure) {
-        console.log("row", row);
-        const record = leverageRecords.find((r) => r.ticker === row.ticker);
-        if (!row.infocard) {
-          let fundOverview = row.fundoverview;
-          console.log("fundOverview", fundOverview);
-          if (!fundOverview) {
-            console.log("Creating new fund overview");
-            // create a new fund overview
-            fundOverview = (
-              await db.query(
-                `INSERT INTO components_section_fund_overviews (content) VALUES ($1) RETURNING *`,
-                [""]
-              )
-            ).rows[0];
+      const missingFundOverviews = exposure.filter((r) => !r.fundoverview);
+      if (missingFundOverviews.length > 0) {
+        const inserted = await db.query(
+          `
+            INSERT INTO components_section_fund_overviews (content)
+            SELECT '' FROM generate_series(1, $1)
+            RETURNING id
+          `,
+          [missingFundOverviews.length]
+        );
 
-            // add the fund overview to the product
-            await db.query(
-              `INSERT INTO products_cmps (entity_id, component_type, field, cmp_id) VALUES ($1, $2, $3, $4)`,
-              [
-                row.product_id,
-                "section.fund-overview",
-                "fundOverview",
-                fundOverview.id,
-              ]
-            );
-          }
+        // Map back fundOverview to exposure records
+        missingFundOverviews.forEach((row, i) => {
+          row.fundoverview = inserted.rows[i];
+        });
 
-          console.log("Creating new info card");
-          const infoCard = (
-            await db.query(
-              `INSERT INTO components_component_info_list_cards (internal_id, heading, sub_heading) VALUES ($1, $2, $3) RETURNING *`,
-              [
-                "exposure",
-                "Exposure",
-                "Data as of " +
-                  (date
-                    ? date.toLocaleDateString("en-AU", {
-                        day: "numeric",
-                        month: "short",
-                        year: "numeric",
-                      })
-                    : new Date().toLocaleDateString("en-AU", {
-                        day: "numeric",
-                        month: "short",
-                        year: "numeric",
-                      })),
-              ]
+        // Batch insert into products_cmps
+        await db.query(
+          `
+            INSERT INTO products_cmps (entity_id, component_type, field, cmp_id)
+            SELECT * FROM UNNEST(
+              $1::integer[], $2::text[], $3::text[], $4::integer[]
             )
-          ).rows[0];
+          `,
+          [
+            missingFundOverviews.map((r) => r.product_id),
+            missingFundOverviews.map(() => "section.fund-overview"),
+            missingFundOverviews.map(() => "fundOverview"),
+            inserted.rows.map((r) => r.id),
+          ]
+        );
+      }
 
-          console.log("Adding info card to fund overview");
-          await db.query(
-            `INSERT INTO components_section_fund_overviews_cmps (entity_id, component_type, field, cmp_id) VALUES ($1, $2, $3, $4)`,
-            [
-              fundOverview.id,
-              "component.info-list-card",
-              "otherInfoList",
-              infoCard.id,
-            ]
-          );
+      const missingInfoCards = exposure.filter((r) => !r.infocard);
+      const dateStr = (date ? date : new Date()).toLocaleDateString("en-AU", {
+        day: "numeric",
+        month: "short",
+        year: "numeric",
+      });
 
-          row.infocard = infoCard;
+      if (missingInfoCards.length > 0) {
+        const inserted = await db.query(
+          `
+            INSERT INTO components_component_info_list_cards (internal_id, heading, sub_heading)
+            SELECT 'exposure', 'Exposure', $1 FROM generate_series(1, $2)
+            RETURNING id
+          `,
+          [`Data as of ${dateStr}`, missingInfoCards.length]
+        );
+
+        missingInfoCards.forEach((row, i) => {
+          row.infocard = inserted.rows[i];
           row.infocard.info_list = [];
-          row.fundoverview = fundOverview;
-        } else {
-          console.log("Updating info card");
-          await db.query(
-            `UPDATE components_component_info_list_cards SET sub_heading = $1 WHERE id = $2`,
-            [
-              "Data as of " +
-                (date
-                  ? date.toLocaleDateString("en-AU", {
-                      day: "numeric",
-                      month: "short",
-                      year: "numeric",
-                    })
-                  : new Date().toLocaleDateString("en-AU", {
-                      day: "numeric",
-                      month: "short",
-                      year: "numeric",
-                    })),
-              row.infocard.id,
-            ]
-          );
-        }
+        });
 
-        // check if the info list item exists
-        const infoItem = (row.infocard.info_list || []).find(
+        // Add info card to fund overview
+        await db.query(
+          `
+            INSERT INTO components_section_fund_overviews_cmps (entity_id, component_type, field, cmp_id)
+            SELECT * FROM UNNEST($1::integer[], $2::text[], $3::text[], $4::integer[])
+          `,
+          [
+            missingInfoCards.map((r) => r.fundoverview.id),
+            missingInfoCards.map(() => "component.info-list-card"),
+            missingInfoCards.map(() => "otherInfoList"),
+            inserted.rows.map((r) => r.id),
+          ]
+        );
+      }
+
+      const insertItems = [];
+      const updateItems = [];
+
+      for (const row of exposure) {
+        const record = leverageRecords.find((r) => r.ticker === row.ticker);
+        const exposureValue =
+          (parseFloat(record.exposure) * 100).toFixed(2) + "%";
+
+        const existingItem = row.infocard?.info_list?.find(
           (x) =>
             x.label === "Current Portfolio Exposure" ||
             x.internalId === "current-portfolio-exposure"
         );
-        console.log("infoItem", infoItem);
 
-        if (!infoItem) {
-          // create a new info list item
-          console.log("Creating new info list item");
-          const newInfoItem = (
-            await db.query(
-              `INSERT INTO components_component_info_list_items (label, value_type, text_value, internal_id) VALUES ($1, $2, $3, $4) RETURNING *`,
-              [
-                "Current Portfolio Exposure",
-                "Text",
-                (parseFloat(record.exposure) * 100).toFixed(2) + "%",
-                "current-portfolio-exposure",
-              ]
-            )
-          ).rows[0];
-
-          console.log("Adding info list item to info card");
-          await db.query(
-            `INSERT INTO components_component_info_list_cards_cmps (entity_id, component_type, field, cmp_id) VALUES ($1, $2, $3, $4)`,
-            [
-              row.infocard.id,
-              "component.info-list-item",
-              "infoList",
-              newInfoItem.id,
-            ]
-          );
-
-          row.infocard.info_list.push(newInfoItem);
+        if (existingItem) {
+          updateItems.push({
+            id: existingItem.id,
+            textValue: exposureValue,
+          });
         } else {
-          // update the info list item with the new exposure
-          console.log("Updating info list item with new exposure");
-          infoItem.textValue =
-            (parseFloat(record.exposure) * 100).toFixed(2) + "%";
-          await db.query(
-            `UPDATE components_component_info_list_items SET text_value = $1 WHERE id = $2`,
-            [(parseFloat(record.exposure) * 100).toFixed(2) + "%", infoItem.id]
-          );
+          insertItems.push({
+            label: "Current Portfolio Exposure",
+            valueType: "Text",
+            textValue: exposureValue,
+            internalId: "current-portfolio-exposure",
+            entityId: row.infocard.id,
+          });
         }
-
-        await db.query(`UPDATE products SET updated_at = $1 WHERE id = $2`, [
-          new Date(),
-          row.product_id,
-        ]);
       }
+
+      const insertedItems = await db.query(
+        `
+        INSERT INTO components_component_info_list_items (label, value_type, text_value, internal_id)
+        SELECT * FROM UNNEST (
+          $1::text[], $2::text[], $3::text[], $4::text[]
+        )
+        RETURNING id
+      `,
+        [
+          insertItems.map((i) => i.label),
+          insertItems.map((i) => i.valueType),
+          insertItems.map((i) => i.textValue),
+          insertItems.map((i) => i.internalId),
+        ]
+      );
+
+      await db.query(
+        `
+        INSERT INTO components_component_info_list_cards_cmps (entity_id, component_type, field, cmp_id)
+        SELECT * FROM UNNEST($1::integer[], $2::text[], $3::text[], $4::integer[])
+      `,
+        [
+          insertItems.map((i) => i.entityId),
+          "component.info-list-item",
+          "infoList",
+          insertedItems.rows.map((i) => i.id),
+        ]
+      );
+
+      await db.query(
+        `
+        UPDATE components_component_info_list_items
+        SET text_value = new_values.text_value
+        FROM (
+          SELECT UNNEST($1::integer[]) AS id, UNNEST($2::text[]) AS text_value
+        ) AS new_values
+        WHERE components_component_info_list_items.id = new_values.id
+      `,
+        [updateItems.map((i) => i.id), updateItems.map((i) => i.textValue)]
+      );
+
+      await db.query(
+        `
+        UPDATE products SET updated_at = NOW() WHERE ticker = ANY($1::text[]) 
+      `,
+        [tickers]
+      );
     }
 
     await db.query(
