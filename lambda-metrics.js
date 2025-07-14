@@ -206,7 +206,7 @@ const processMetrics = async (record, doc, db) => {
           !Object.keys(metrics).includes(x.label) &&
           x.label.toLowerCase() !== "date"
       );
-      deleteItems.push(infoItemsToRemove.map((x) => x.id));
+      deleteItems.push(...infoItemsToRemove.map((x) => x.id));
 
       const infoItemsToAdd = Object.keys(metrics).filter(
         (x) =>
@@ -271,7 +271,7 @@ const processMetrics = async (record, doc, db) => {
     if (deleteItems.length > 0) {
       await db.query(
         `DELETE FROM components_component_info_list_items WHERE id = ANY($1::integer[])`,
-        [deleteItems.flat()]
+        [deleteItems]
       );
     }
 

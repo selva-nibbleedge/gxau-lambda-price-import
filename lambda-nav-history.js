@@ -23,53 +23,61 @@ const processNavHistory = async (records, doc, uploadedFile, db) => {
     let fundNav = (
       await db.query(
         `SELECT 
-          p.id as product_id,
+          p.id AS product_id,
           p.ticker,
-          (
-            SELECT json_build_object(
-              'id', cfn.id,
-              'heading', cfn.heading,
-              'show_date_subheading', cfn.show_date_subheading,
-              'show_nav', cfn.show_nav,
-              'nav_label', cfn.nav_label,
-              'show_currency', cfn.show_currency,
-              'currency_label', cfn.currency_label,
-              'show_shares', cfn.show_shares,
-              'shares_label', cfn.shares_label,
-              'show_aum', cfn.show_aum,
-              'aum_label', cfn.aum_label,
-              'show_nav_history', cfn.show_nav_history,
-              'nav_history_label', cfn.nav_history_label,
-              'show_i_nav', cfn.show_i_nav,
-              'subheading', cfn.subheading,
-              'nav_history_link', cfn.nav_history_link
-            )
-            FROM products_cmps pc
-            JOIN components_section_fund_overviews csfo ON pc.cmp_id = csfo.id
-            JOIN components_section_fund_overviews_cmps csfoc ON csfo.id = csfoc.entity_id 
-            JOIN components_component_fund_navs cfn ON csfoc.cmp_id = cfn.id
-            WHERE pc.entity_id = p.id 
-              AND pc.component_type = 'section.fund-overview' 
-              AND pc.field = 'fundOverview'
-              AND csfoc.component_type = 'component.fund-nav'
-            ORDER BY csfoc.order
-            LIMIT 1
-          ) as fundNav,
-          (
-            SELECT json_build_object(
-              'id', csfo.id,
-              'content', csfo.content
-            )
-            FROM products_cmps pc
-            JOIN components_section_fund_overviews csfo ON pc.cmp_id = csfo.id
-            WHERE pc.entity_id = p.id 
-              AND pc.component_type = 'section.fund-overview' 
-              AND pc.field = 'fundOverview'
-            LIMIT 1
-          ) as fundOverview
+          fund_nav_data.fund_nav,
+          fund_overview_data.fund_overview
         FROM products p
+
+        -- Fund Nav object
+        LEFT JOIN LATERAL (
+          SELECT json_build_object(
+            'id', cfn.id,
+            'heading', cfn.heading,
+            'show_date_subheading', cfn.show_date_subheading,
+            'show_nav', cfn.show_nav,
+            'nav_label', cfn.nav_label,
+            'show_currency', cfn.show_currency,
+            'currency_label', cfn.currency_label,
+            'show_shares', cfn.show_shares,
+            'shares_label', cfn.shares_label,
+            'show_aum', cfn.show_aum,
+            'aum_label', cfn.aum_label,
+            'show_nav_history', cfn.show_nav_history,
+            'nav_history_label', cfn.nav_history_label,
+            'show_i_nav', cfn.show_i_nav,
+            'subheading', cfn.subheading,
+            'nav_history_link', cfn.nav_history_link
+          ) AS fund_nav
+          FROM products_cmps pc
+          JOIN components_section_fund_overviews csfo ON pc.cmp_id = csfo.id
+          JOIN components_section_fund_overviews_cmps csfoc ON csfo.id = csfoc.entity_id 
+          JOIN components_component_fund_navs cfn ON csfoc.cmp_id = cfn.id
+          WHERE pc.entity_id = p.id
+            AND pc.component_type = 'section.fund-overview'
+            AND pc.field = 'fundOverview'
+            AND csfoc.component_type = 'component.fund-nav'
+          ORDER BY csfoc.order
+          LIMIT 1
+        ) fund_nav_data ON TRUE
+
+        -- Fund Overview object
+        LEFT JOIN LATERAL (
+          SELECT json_build_object(
+            'id', csfo.id,
+            'content', csfo.content
+          ) AS fund_overview
+          FROM products_cmps pc
+          JOIN components_section_fund_overviews csfo ON pc.cmp_id = csfo.id
+          WHERE pc.entity_id = p.id
+            AND pc.component_type = 'section.fund-overview'
+            AND pc.field = 'fundOverview'
+          LIMIT 1
+        ) fund_overview_data ON TRUE
+
         WHERE p.ticker = $1
-        ORDER BY p.id;`,
+        ORDER BY p.id;
+        `,
         [ticker]
       )
     ).rows;
@@ -78,79 +86,127 @@ const processNavHistory = async (records, doc, uploadedFile, db) => {
       notes = "Product not found";
     }
 
-    for (const row of fundNav) {
-      console.log("row", row);
-      if (!row.product_id) {
-        throw new Error("No product_id found when searching for fund nav");
-      }
+    const missingFundOverviews = fundNav.filter((x) => !x.fundoverview);
+    if (missingFundOverviews.length > 0) {
+      const inserted = await db.query(
+        `
+          INSERT INTO components_section_fund_overviews (content)
+          SELECT '' FROM generate_series(1, $1)
+          RETURNING id
+        `,
+        [missingFundOverviews.length]
+      );
 
-      if (!row.fundnav) {
-        console.log("Creating new fund nav");
-        let fundOverview = row.fundoverview;
-        if (!fundOverview) {
-          // create a new fund overview
-          fundOverview = (
-            await db.query(
-              `INSERT INTO components_section_fund_overviews (content) VALUES ($1) RETURNING *`,
-              [""]
-            )
-          ).rows[0];
+      // Map back fundOverview to exposure records
+      missingFundOverviews.forEach((row, i) => {
+        row.fundoverview = inserted.rows[i];
+      });
 
-          // add the fund overview to the product
-          await db.query(
-            `INSERT INTO products_cmps (entity_id, component_type, field, cmp_id) VALUES ($1, $2, $3, $4)`,
-            [
-              row.product_id,
-              "section.fund-overview",
-              "fundOverview",
-              fundOverview.id,
-            ]
-          );
-        }
-
-        const fundNavSection = (
-          await db.query(
-            `INSERT INTO components_component_fund_navs 
-            (heading, show_date_subheading, 
-            show_nav, nav_label, show_currency, currency_label, 
-            show_shares, shares_label, show_aum, aum_label, 
-            show_nav_history, nav_history_label, show_i_nav,
-            subheading, nav_history_link) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15) RETURNING *`,
-            [
-              "Nav Information",
-              true,
-              true,
-              "Nav/Unit (A$)",
-              true,
-              "Currency (NAV)",
-              true,
-              "Shares Outstanding",
-              true,
-              "Assets Under Management (A$)",
-              true,
-              "Nav History",
-              true,
-              "",
-              uploadedFile,
-            ]
+      // Batch insert into products_cmps
+      await db.query(
+        `
+          INSERT INTO products_cmps (entity_id, component_type, field, cmp_id)
+          SELECT * FROM UNNEST(
+            $1::integer[], $2::text[], $3::text[], $4::integer[]
           )
-        ).rows[0];
+        `,
+        [
+          missingFundOverviews.map((r) => r.product_id),
+          missingFundOverviews.map(() => "section.fund-overview"),
+          missingFundOverviews.map(() => "fundOverview"),
+          inserted.rows.map((r) => r.id),
+        ]
+      );
+    }
 
-        await db.query(
-          `INSERT INTO components_section_fund_overviews_cmps (entity_id, component_type, field, cmp_id) VALUES ($1, $2, $3, $4)`,
-          [fundOverview.id, "component.fund-nav", "fundNav", fundNavSection.id]
-        );
+    const insertFundNavs = [];
+    const updateFundNavs = [];
 
-        row.fundnav = fundNavSection;
-        row.fundoverview = fundOverview;
+    for (const row of fundNav) {
+      if (!row.fundnav) {
+        insertFundNavs.push({
+          heading: "Nav Information",
+          show_date_subheading: true,
+          show_nav: true,
+          nav_label: "Nav/Unit (A$)",
+          show_currency: true,
+          currency_label: "Currency (NAV)",
+          show_shares: true,
+          shares_label: "Shares Outstanding",
+          show_aum: true,
+          aum_label: "Assets Under Management (A$)",
+          show_nav_history: true,
+          nav_history_label: "Nav History",
+          show_i_nav: true,
+          subheading: "",
+          nav_history_link: uploadedFile,
+          entityId: row.fundoverview.id,
+        });
       } else {
-        console.log("Updating existing fund nav", uploadedFile, row.fundnav.id);
-        await db.query(
-          `UPDATE components_component_fund_navs SET nav_history_link = $1 WHERE id = $2`,
-          [uploadedFile, row.fundnav.id]
-        );
+        updateFundNavs.push({
+          id: row.fundnav.id,
+          nav_history_link: uploadedFile,
+        });
       }
     }
+
+    if (insertFundNavs.length > 0) {
+      const insertedFundNavs = await db.query(
+        `INSERT INTO components_component_fund_navs (heading, show_date_subheading, show_nav, nav_label, show_currency, currency_label, show_shares, shares_label, show_aum, aum_label, show_nav_history, nav_history_label, show_i_nav, subheading, nav_history_link)
+        SELECT * FROM UNNEST($1::text[], $2::boolean[], $3::boolean[], $4::text[], $5::boolean[], $6::text[], $7::boolean[], $8::text[], $9::boolean[], $10::text[], $11::boolean[], $12::text[], $13::boolean[], $14::text[], $15::text[])
+        RETURNING id
+      `,
+        [
+          insertFundNavs.map((x) => x.heading),
+          insertFundNavs.map((x) => x.show_date_subheading),
+          insertFundNavs.map((x) => x.show_nav),
+          insertFundNavs.map((x) => x.nav_label),
+          insertFundNavs.map((x) => x.show_currency),
+          insertFundNavs.map((x) => x.currency_label),
+          insertFundNavs.map((x) => x.show_shares),
+          insertFundNavs.map((x) => x.shares_label),
+          insertFundNavs.map((x) => x.show_aum),
+          insertFundNavs.map((x) => x.aum_label),
+          insertFundNavs.map((x) => x.show_nav_history),
+          insertFundNavs.map((x) => x.nav_history_label),
+          insertFundNavs.map((x) => x.show_i_nav),
+          insertFundNavs.map((x) => x.subheading),
+          insertFundNavs.map((x) => x.nav_history_link),
+        ]
+      );
+
+      // add the fund nav to the product
+      await db.query(
+        `INSERT INTO products_cmps (entity_id, component_type, field, cmp_id)
+        SELECT * FROM UNNEST($1::integer[], $2::text[], $3::text[], $4::integer[])`,
+        [
+          insertedFundNavs.rows.map((x) => x.entityId),
+          "component.fund-nav",
+          "fundNav",
+          insertedFundNavs.rows.map((x) => x.id),
+        ]
+      );
+    }
+
+    if (updateFundNavs.length > 0) {
+      await db.query(
+        `UPDATE components_component_fund_navs SET nav_history_link = new_values.nav_history_link
+        FROM (
+          SELECT UNNEST($1::integer[]) AS id, UNNEST($2::text[]) AS nav_history_link
+        ) AS new_values
+        WHERE components_component_fund_navs.id = new_values.id
+        `,
+        [
+          updateFundNavs.map((x) => x.id),
+          updateFundNavs.map((x) => x.nav_history_link),
+        ]
+      );
+    }
+
+    await db.query(
+      `UPDATE products SET updated_at = NOW() WHERE id = ANY($1::integer[])`,
+      [fundNav.map((x) => x.product_id)]
+    );
 
     await db.query(
       `UPDATE daily_imports SET processed = true, notes = $1, updated_at = $2 WHERE document_id = $3`,

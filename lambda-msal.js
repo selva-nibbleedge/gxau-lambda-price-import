@@ -20,39 +20,37 @@ const processMsal = async (records, doc, uploadedFile, db) => {
     const fundDownloads = (
       await db.query(
         `SELECT
-        p.id as product_id,
-        p.ticker,
-        (
+          p.id AS product_id,
+          p.ticker,
+          fund_docs.documents
+        FROM products p
+        LEFT JOIN LATERAL (
           SELECT json_build_object(
             'id', ccfd.id,
-          'show_expand_button', ccfd.show_expand_button,
-          'items_before_expand', ccfd.items_before_expand,
-            'files', COALESCE(
-              (SELECT json_agg(
-                json_build_object(
-                  'id', ccf.id,
-                  'name', ccf.name,
-                  'date', ccf.date,
-                  'url', ccf.url
-                ) ORDER BY ccfdc.order
-              )
-              FROM components_component_fund_downloads_cmps ccfdc
-              INNER JOIN components_component_files ccf ON ccfdc.cmp_id = ccf.id
-              WHERE ccfdc.entity_id = ccfd.id
-                AND ccfdc.component_type = 'component.file'
-              ), '[]'::json
-            )
-          )
+            'show_expand_button', ccfd.show_expand_button,
+            'items_before_expand', ccfd.items_before_expand,
+            'files', COALESCE(json_agg(json_build_object(
+              'id', ccf.id,
+              'name', ccf.name,
+              'date', ccf.date,
+              'url', ccf.url
+            ) ORDER BY ccfdc.order), '[]'::json)
+          ) AS documents
           FROM products_cmps pc
           JOIN components_component_fund_downloads ccfd ON pc.cmp_id = ccfd.id
+          LEFT JOIN components_component_fund_downloads_cmps ccfdc 
+            ON ccfdc.entity_id = ccfd.id AND ccfdc.component_type = 'component.file'
+          LEFT JOIN components_component_files ccf ON ccfdc.cmp_id = ccf.id
           WHERE pc.entity_id = p.id
             AND pc.component_type = 'component.fund-downloads'
             AND pc.field = 'documents'
+          GROUP BY ccfd.id, ccfd.show_expand_button, ccfd.items_before_expand
           LIMIT 1
-        ) as documents
-        FROM products p
-        WHERE p.ticker IN (${metalTickers.map((t) => `'${t}'`).join(",")})
-        ORDER BY p.id;`
+        ) fund_docs ON TRUE
+        WHERE p.ticker = ANY($1::text[])
+        ORDER BY p.id;
+        `,
+        [metalTickers]
       )
     ).rows;
 
@@ -60,64 +58,100 @@ const processMsal = async (records, doc, uploadedFile, db) => {
       notes = `Product not found`;
     }
 
+    const missingFundDownloads = fundDownloads.filter((x) => !x.documents);
+    if (missingFundDownloads.length > 0) {
+      const inserted = await db.query(
+        `
+          INSERT INTO components_component_fund_downloads (show_expand_button, items_before_expand)
+          SELECT false, 10 FROM generate_series(1, $1)
+          RETURNING id
+        `,
+        [missingFundDownloads.length]
+      );
+
+      // add the fund download to the product
+      await db.query(
+        `INSERT INTO products_cmps (entity_id, component_type, field, cmp_id)
+        SELECT * FROM UNNEST($1::integer[], $2::text[], $3::text[], $4::integer[])`,
+        [
+          missingFundDownloads.map((x) => x.product_id),
+          "component.fund-downloads",
+          "documents",
+          inserted.rows.map((x) => x.id),
+        ]
+      );
+
+      // map the fund download to the product
+      missingFundDownloads.forEach((row, i) => {
+        row.documents = inserted.rows[i];
+        row.documents.files = [];
+      });
+    }
+
+    const insertedFiles = [];
+    const updatedFiles = [];
+
     for (const fundDownload of fundDownloads) {
-      console.log("fundDownload", fundDownload);
-      let documents = fundDownload.documents;
-      if (!documents) {
-        // create a new fund download
-        const newFundDownload = (
-          await db.query(
-            `INSERT INTO components_component_fund_downloads (show_expand_button, items_before_expand) VALUES ($1, $2) RETURNING *`,
-            [false, 10]
-          )
-        ).rows[0];
-
-        // add the fund download to the product
-        await db.query(
-          `INSERT INTO products_cmps (entity_id, component_type, field, cmp_id) VALUES ($1, $2, $3, $4)`,
-          [
-            fundDownload.product_id,
-            "component.fund-downloads",
-            "documents",
-            newFundDownload.id,
-          ]
-        );
-        documents = newFundDownload;
-        documents.files = [];
-      }
-
-      const goldFile = (documents.files || []).find(
+      const goldFile = fundDownload.documents.files.find(
         (x) => x.name === "Bar List"
       );
+
       if (!goldFile) {
-        // create a new file
-        const newFile = (
-          await db.query(
-            `INSERT INTO components_component_files (name, date, url) VALUES ($1, $2, $3) RETURNING *`,
-            ["Bar List", new Date(), uploadedFile]
-          )
-        ).rows[0];
-
-        // add the file to the fund download
-        await db.query(
-          `INSERT INTO components_component_fund_downloads_cmps (entity_id, component_type, field, cmp_id) VALUES ($1, $2, $3, $4)`,
-          [documents.id, "component.file", "files", newFile.id]
-        );
-
-        documents.files.push(newFile);
+        insertedFiles.push({
+          name: "Bar List",
+          date: new Date(),
+          url: uploadedFile,
+          entityId: fundDownload.documents.id,
+        });
       } else {
-        // update the file
-        await db.query(
-          `UPDATE components_component_files SET date = $1, url = $2 WHERE id = $3`,
-          [new Date(), uploadedFile, goldFile.id]
-        );
+        updatedFiles.push({
+          id: goldFile.id,
+          date: new Date(),
+          url: uploadedFile,
+        });
       }
-
-      await db.query(`UPDATE products SET updated_at = $1 WHERE id = $2`, [
-        new Date(),
-        fundDownload.product_id,
-      ]);
     }
+
+    const inserted = await db.query(
+      `INSERT INTO components_component_files (name, date, url)
+      SELECT * FROM UNNEST($1::text[], $2::timestamp[], $3::text[])
+      RETURNING id
+      `,
+      [
+        insertedFiles.map((x) => x.name),
+        insertedFiles.map((x) => x.date),
+        insertedFiles.map((x) => x.url),
+      ]
+    );
+
+    // add the file to the fund download
+    await db.query(
+      `INSERT INTO components_component_fund_downloads_cmps (entity_id, component_type, field, cmp_id)
+      SELECT * FROM UNNEST($1::integer[], $2::text[], $3::text[], $4::integer[])`,
+      [
+        insertedFiles.map((x) => x.entityId),
+        "component.file",
+        "files",
+        inserted.rows.map((x) => x.id),
+      ]
+    );
+
+    await db.query(
+      `
+      UPDATE components_component_files
+      SET date = new_values.date, url = new_values.url
+      FROM (
+        SELECT UNNEST($1::timestamp[]) AS date, UNNEST($2::text[]) AS url
+      ) AS new_values
+      WHERE components_component_files.id = new_values.id
+      `,
+      [updatedFiles.map((x) => x.date), updatedFiles.map((x) => x.url)]
+    );
+
+    await db.query(
+      `UPDATE products SET updated_at = NOW() WHERE id = ANY($1::integer[])`,
+      [fundDownloads.map((x) => x.product_id)]
+    );
 
     await db.query(
       `UPDATE daily_imports SET processed = true, notes = $1, updated_at = $2 WHERE document_id = $3`,
