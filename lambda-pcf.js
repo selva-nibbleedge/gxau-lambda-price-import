@@ -27,16 +27,6 @@ const processPcf = async (records, doc, uploadedFile, db) => {
       throw new Error("Unable to extract ticker from file name");
     }
 
-    const product = (
-      await db.query(`SELECT * FROM products WHERE LOWER(ticker) = LOWER($1)`, [
-        ticker,
-      ])
-    ).rows;
-
-    if (!product || product.length === 0) {
-      throw new Error("No product found");
-    }
-
     if (doc.file.endsWith(".csv")) {
       // Convert records to PCF data format and perform bulk upsert
       const pcfDataArray = records.map((record) => ({
@@ -62,20 +52,22 @@ const processPcf = async (records, doc, uploadedFile, db) => {
         num_contracts_amount: safeParseFloat(
           record["Number of Contracts/Amount"]
         ),
+        ticker: ticker.toUpperCase(),
       }));
 
-      console.log("pcfDataArray", pcfDataArray);
+      console.log("pcfDataArray top 3", pcfDataArray.slice(0, 3));
       // Complex bulk upsert query with linking tables
       const query = `
           WITH existing_pcfs AS (
             SELECT pp.id, pp.date, pp.name
             FROM product_pcfs pp
             JOIN product_pcfs_product_lnk ppl ON pp.id = ppl.product_pcf_id
-            WHERE ppl.product_id = ANY($1::integer[]) AND pp.date < NOW() - INTERVAL '7 days'
+            JOIN products p ON p.id = ppl.product_id
+            WHERE p.ticker = $1 AND pp.created_at > NOW() - INTERVAL '7 days'
           ),
           pcf_input AS (
             SELECT *
-            FROM jsonb_to_recordset($2::jsonb)  AS x(
+            FROM jsonb_to_recordset($2::jsonb) AS x(
               date timestamp,
               name text,
               isin text,
@@ -93,7 +85,8 @@ const processPcf = async (records, doc, uploadedFile, db) => {
               notional_value_base_ccy float,
               multiplier integer,
               security_type text,
-              num_contracts_amount float
+              num_contracts_amount float,
+              ticker text
             )
           ),
           inserted_pcfs AS (
@@ -147,21 +140,19 @@ const processPcf = async (records, doc, uploadedFile, db) => {
             UNION
             SELECT updated_pcfs.id FROM updated_pcfs
           ) combined_pcfs
-          JOIN products p ON p.id = ANY($1::integer[])
+          JOIN products p ON p.ticker = $1
           ON CONFLICT (product_pcf_id, product_id) DO NOTHING
         `;
 
-      if (pcfDataArray.length > 500) {
-        const chunks = chunkArray(pcfDataArray, 500);
+      if (pcfDataArray.length > 1000) {
+        console.log("chunking pcfDataArray");
+        const chunks = chunkArray(pcfDataArray, 1000);
         for (const chunk of chunks) {
-          await db.query(query, [
-            product.map((p) => p.id),
-            JSON.stringify(chunk),
-          ]);
+          await db.query(query, [ticker.toUpperCase(), JSON.stringify(chunk)]);
         }
       } else {
         await db.query(query, [
-          product.map((p) => p.id),
+          ticker.toUpperCase(),
           JSON.stringify(pcfDataArray),
         ]);
       }
@@ -458,8 +449,8 @@ const processPcf = async (records, doc, uploadedFile, db) => {
     }
 
     await db.query(
-      `UPDATE products SET updated_at = NOW(), pcf = $1 WHERE id = ANY($2::integer[])`,
-      [uploadedFile, product.map((p) => p.id)]
+      `UPDATE products SET updated_at = NOW(), pcf = $1 WHERE ticker = $2`,
+      [uploadedFile, ticker]
     );
 
     await db.query(

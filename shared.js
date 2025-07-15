@@ -301,6 +301,41 @@ const downloadCsv = async (path, doc, uploadToMedia = false) => {
 const readFilesFromS3 = async (prefix, db, processor, syncId) => {
   try {
     const importId = syncId || generateUuid();
+    const existingSync = (
+      await db.query(`SELECT * FROM sync_processes WHERE sync_id = $1`, [
+        importId,
+      ])
+    ).rows[0];
+
+    if (existingSync) {
+      await db.query(
+        `UPDATE sync_processes SET sync_status = 'processing', folder_path = 'ALL, message = $1, updated_at = NOW(), published_at = NOW() WHERE sync_id = $2`,
+        [`Processing ${type} files from ${prefix}`, importId]
+      );
+    } else {
+      await db.query(
+        `INSERT INTO sync_processes (document_id, sync_id, folder_path, sync_status, progress, message, start_time, end_time, total_files, processed_files, current_file, files, error_details, created_at, updated_at, published_at) 
+        VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16)`,
+        [
+          generateUuid(),
+          importId,
+          prefix,
+          "starting",
+          0,
+          "Initializing sync process",
+          new Date(),
+          null,
+          0,
+          0,
+          null,
+          [],
+          null,
+          new Date(),
+          new Date(),
+          new Date(),
+        ]
+      );
+    }
     const type = prefix.split("/").length >= 3 ? prefix.split("/")[2] : null;
     if (!type) throw new Error(`Prefix is not valid: ${prefix}`);
 
@@ -381,6 +416,11 @@ const readFilesFromS3 = async (prefix, db, processor, syncId) => {
       ).rows[0];
     }
 
+    await db.query(
+      `UPDATE sync_processes SET sync_status = 'processing', message = $1, updated_at = NOW(), published_at = NOW() WHERE sync_id = $2`,
+      [`Processing ${type} files from ${prefix}`, importId]
+    );
+
     // Extract date-based sub-folders
     const subFolders = [
       ...new Set(
@@ -401,6 +441,14 @@ const readFilesFromS3 = async (prefix, db, processor, syncId) => {
     // Process latest folders (current and previous day)
     const latestFolder = Array.from(subFolders).pop();
     const secondLatestFolder = Array.from(subFolders).slice(-2)[0];
+    const allFolders = [secondLatestFolder, latestFolder].filter(
+      (x) => x !== undefined
+    );
+
+    await db.query(
+      `UPDATE sync_processes SET total_files = total_files + $1, processed_files = 0, updated_at = NOW(), published_at = NOW() WHERE sync_id = $2`,
+      [allFolders.length, importId]
+    );
 
     if (secondLatestFolder) {
       console.log("Processing second latest folder:", secondLatestFolder);
@@ -411,6 +459,10 @@ const readFilesFromS3 = async (prefix, db, processor, syncId) => {
         db,
         processor,
         importId
+      );
+      await db.query(
+        `UPDATE sync_processes SET processed_files = processed_files + 1, updated_at = NOW(), published_at = NOW() WHERE sync_id = $1`,
+        [importId]
       );
     }
 
@@ -423,6 +475,10 @@ const readFilesFromS3 = async (prefix, db, processor, syncId) => {
         db,
         processor,
         importId
+      );
+      await db.query(
+        `UPDATE sync_processes SET processed_files = processed_files + 1, updated_at = NOW(), published_at = NOW() WHERE sync_id = $1`,
+        [importId]
       );
     }
   } catch (err) {
@@ -443,6 +499,15 @@ const processFolder = async (
   importId
 ) => {
   console.log("Processing folder:", folder);
+
+  await db.query(
+    `UPDATE sync_processes SET message = $1, current_file = $2, updated_at = NOW(), published_at = NOW() WHERE sync_id = $3`,
+    [
+      `Processing ${type}...`,
+      type.charAt(0).toUpperCase() + type.slice(1),
+      importId,
+    ]
+  );
 
   // Filter files for this folder
   const allFiles = allContents
