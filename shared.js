@@ -309,7 +309,7 @@ const readFilesFromS3 = async (prefix, db, processor, syncId) => {
 
     if (existingSync) {
       await db.query(
-        `UPDATE sync_processes SET sync_status = 'processing', folder_path = 'ALL, message = $1, updated_at = NOW(), published_at = NOW() WHERE sync_id = $2`,
+        `UPDATE sync_processes SET sync_status = 'processing', folder_path = 'ALL', message = $1, updated_at = NOW(), published_at = NOW() WHERE sync_id = $2`,
         [`Processing ${type} files from ${prefix}`, importId]
       );
     } else {
