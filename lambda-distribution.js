@@ -166,7 +166,12 @@ exports.handler = async (event) => {
     };
   } finally {
     if (client) {
-      client.release();
+      try {
+        client.release();
+        console.log("Database connection released");
+      } catch (releaseError) {
+        console.error("Error releasing connection:", releaseError);
+      }
     }
   }
 };

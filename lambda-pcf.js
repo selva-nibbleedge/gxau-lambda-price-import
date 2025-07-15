@@ -179,9 +179,9 @@ const processPcf = async (records, doc, uploadedFile, db) => {
           ON CONFLICT (product_pcf_id, product_id) DO NOTHING
         `;
 
-      if (pcfDataArray.length > 1000) {
+      if (pcfDataArray.length > 500) {
         console.log("chunking pcfDataArray");
-        const chunks = chunkArray(pcfDataArray, 1000);
+        const chunks = chunkArray(pcfDataArray, 500);
         for (const chunk of chunks) {
           await db.query(query, [ticker.toUpperCase(), JSON.stringify(chunk)]);
         }
@@ -537,7 +537,12 @@ exports.handler = async (event) => {
     };
   } finally {
     if (client) {
-      client.release();
+      try {
+        client.release();
+        console.log("Database connection released");
+      } catch (releaseError) {
+        console.error("Error releasing connection:", releaseError);
+      }
     }
   }
 };
