@@ -298,7 +298,7 @@ const downloadCsv = async (path, doc, uploadToMedia = false) => {
  * Reads and processes files from a specific S3 prefix
  * Handles file listing, grouping, and processing logic
  */
-const readFilesFromS3 = async (prefix, db, processor, syncId) => {
+const readFilesFromS3 = async (prefix, db, processor, syncId, isLast) => {
   try {
     console.log("Reading files from S3", syncId);
     const importId = syncId || generateUuid();
@@ -477,10 +477,17 @@ const readFilesFromS3 = async (prefix, db, processor, syncId) => {
         processor,
         importId
       );
-      await db.query(
-        `UPDATE sync_processes SET processed_files = processed_files + 1, sync_status = 'completed', updated_at = NOW(), published_at = NOW() WHERE sync_id = $1`,
-        [importId]
-      );
+      if (isLast) {
+        await db.query(
+          `UPDATE sync_processes SET processed_files = processed_files + 1, sync_status = 'completed', end_time = NOW(), updated_at = NOW(), published_at = NOW() WHERE sync_id = $1`,
+          [importId]
+        );
+      } else {
+        await db.query(
+          `UPDATE sync_processes SET processed_files = processed_files + 1, updated_at = NOW(), published_at = NOW() WHERE sync_id = $1`,
+          [importId]
+        );
+      }
     }
   } catch (err) {
     console.error("Error listing objects", err);

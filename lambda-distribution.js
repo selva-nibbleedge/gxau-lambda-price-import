@@ -198,7 +198,8 @@ exports.handler = async (event) => {
       DISTRIBUTION_FOLDER_PATH,
       db,
       processDistribution,
-      event.syncId
+      event.syncId,
+      event.isLast
     );
 
     return {

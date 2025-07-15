@@ -272,7 +272,8 @@ exports.handler = async (event) => {
       PERFORMANCE_FOLDER_PATH,
       db,
       processPerformance,
-      event.syncId
+      event.syncId,
+      event.isLast
     );
 
     return {

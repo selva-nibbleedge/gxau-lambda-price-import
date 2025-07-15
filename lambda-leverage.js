@@ -325,7 +325,8 @@ exports.handler = async (event) => {
       LEVERAGE_FOLDER_PATH,
       db,
       processLeverage,
-      event.syncId
+      event.syncId,
+      event.isLast
     );
 
     return {

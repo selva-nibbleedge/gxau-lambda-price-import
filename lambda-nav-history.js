@@ -263,7 +263,8 @@ exports.handler = async (event) => {
       NAV_HISTORY_FOLDER_PATH,
       db,
       processNavHistory,
-      event.syncId
+      event.syncId,
+      event.isLast
     );
 
     return {

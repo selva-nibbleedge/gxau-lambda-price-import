@@ -331,7 +331,8 @@ exports.handler = async (event) => {
       METRICS_FOLDER_PATH,
       db,
       processMetrics,
-      event.syncId
+      event.syncId,
+      event.isLast
     );
 
     return {

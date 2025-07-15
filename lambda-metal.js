@@ -217,7 +217,13 @@ exports.handler = async (event) => {
     await client.query("SELECT 1");
     console.log("Database connection successful");
     const db = createDbConnection(client);
-    await readFilesFromS3(METAL_FOLDER_PATH, db, processMetal, event.syncId);
+    await readFilesFromS3(
+      METAL_FOLDER_PATH,
+      db,
+      processMetal,
+      event.syncId,
+      event.isLast
+    );
 
     return {
       statusCode: 200,
