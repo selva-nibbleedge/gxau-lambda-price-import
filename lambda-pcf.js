@@ -28,8 +28,37 @@ const processPcf = async (records, doc, uploadedFile, db) => {
     }
 
     if (doc.file.endsWith(".csv")) {
-      // Convert records to PCF data format and perform bulk upsert
-      const pcfDataArray = records.map((record) => ({
+      // Filter records to only keep those with values in any field (excluding date and ticker)
+      const filteredRecords = records.filter((record) => {
+        const fieldsToCheck = [
+          "Component Name",
+          "ISIN",
+          "SEDOL",
+          "Bloomberg Ticker",
+          "Number of Shares",
+          "Local CCY",
+          "Local CCY Price",
+          "Market Value (Base CCY)",
+          "Weight",
+          "Sector",
+          "Country",
+          "Country/Region",
+          "Issuer",
+          "Number of Contracts",
+          "Notional Value (Base CCY)",
+          "Multiplier",
+          "Security Type",
+          "Number of Contracts/Amount",
+        ];
+
+        return fieldsToCheck.some((field) => {
+          const value = record[field];
+          return value !== null && value !== undefined && value !== "";
+        });
+      });
+
+      // Convert filtered records to PCF data format and perform bulk upsert
+      const pcfDataArray = filteredRecords.map((record) => ({
         date: getDateFromFileName(doc.file),
         name: record["Component Name"],
         isin: record["ISIN"],
@@ -55,6 +84,12 @@ const processPcf = async (records, doc, uploadedFile, db) => {
         ticker: ticker.toUpperCase(),
       }));
 
+      console.log(
+        "Filtered records count:",
+        filteredRecords.length,
+        "from original:",
+        records.length
+      );
       console.log("pcfDataArray top 3", pcfDataArray.slice(0, 3));
       // Complex bulk upsert query with linking tables
       const query = `
@@ -160,7 +195,10 @@ const processPcf = async (records, doc, uploadedFile, db) => {
       // Add note about bulk upsert completion
       await db.query(
         `UPDATE daily_imports SET notes = $1 WHERE document_id = $2`,
-        [`Bulk upsert of ${records.length} records completed`, doc.document_id]
+        [
+          `Bulk upsert of ${filteredRecords.length} filtered records completed (from ${records.length} original)`,
+          doc.document_id,
+        ]
       );
     } else {
       // Handle crypto coin entitlements for EBTC/EETH
@@ -455,7 +493,11 @@ const processPcf = async (records, doc, uploadedFile, db) => {
 
     await db.query(
       `UPDATE daily_imports SET processed = true, notes = $1, updated_at = $2 WHERE document_id = $3`,
-      [`Processed ${records.length} records`, new Date(), doc.document_id]
+      [
+        `Processed ${filteredRecords.length} filtered records (from ${records.length} original)`,
+        new Date(),
+        doc.document_id,
+      ]
     );
   } catch (e) {
     console.error("Error in processPcf:", e);
