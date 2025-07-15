@@ -112,41 +112,49 @@ const processMsal = async (records, doc, uploadedFile, db) => {
       }
     }
 
-    const inserted = await db.query(
-      `INSERT INTO components_component_files (name, date, url)
-      SELECT * FROM UNNEST($1::text[], $2::timestamp[], $3::text[])
-      RETURNING id
-      `,
-      [
-        insertedFiles.map((x) => x.name),
-        insertedFiles.map((x) => x.date),
-        insertedFiles.map((x) => x.url),
-      ]
-    );
+    if (insertedFiles.length > 0) {
+      const inserted = await db.query(
+        `INSERT INTO components_component_files (name, date, url)
+        SELECT * FROM UNNEST($1::text[], $2::timestamp[], $3::text[])
+        RETURNING id
+        `,
+        [
+          insertedFiles.map((x) => x.name),
+          insertedFiles.map((x) => x.date),
+          insertedFiles.map((x) => x.url),
+        ]
+      );
 
-    // add the file to the fund download
-    await db.query(
-      `INSERT INTO components_component_fund_downloads_cmps (entity_id, component_type, field, cmp_id)
-      SELECT * FROM UNNEST($1::integer[], $2::text[], $3::text[], $4::integer[])`,
-      [
-        insertedFiles.map((x) => x.entityId),
-        insertedFiles.map(() => "component.file"),
-        insertedFiles.map(() => "files"),
-        inserted.rows.map((x) => x.id),
-      ]
-    );
+      // add the file to the fund download
+      await db.query(
+        `INSERT INTO components_component_fund_downloads_cmps (entity_id, component_type, field, cmp_id)
+        SELECT * FROM UNNEST($1::integer[], $2::text[], $3::text[], $4::integer[])`,
+        [
+          insertedFiles.map((x) => x.entityId),
+          insertedFiles.map(() => "component.file"),
+          insertedFiles.map(() => "files"),
+          inserted.rows.map((x) => x.id),
+        ]
+      );
+    }
 
-    await db.query(
-      `
-      UPDATE components_component_files
-      SET date = new_values.date, url = new_values.url
-      FROM (
-        SELECT UNNEST($1::timestamp[]) AS date, UNNEST($2::text[]) AS url
-      ) AS new_values
-      WHERE components_component_files.id = new_values.id
-      `,
-      [updatedFiles.map((x) => x.date), updatedFiles.map((x) => x.url)]
-    );
+    if (updatedFiles.length > 0) {
+      await db.query(
+        `
+        UPDATE components_component_files
+        SET date = new_values.date, url = new_values.url
+        FROM (
+          SELECT UNNEST($1::timestamp[]) AS date, UNNEST($2::text[]) AS url, UNNEST($3::integer[]) AS id
+        ) AS new_values
+        WHERE components_component_files.id = new_values.id
+        `,
+        [
+          updatedFiles.map((x) => x.date),
+          updatedFiles.map((x) => x.url),
+          updatedFiles.map((x) => x.id),
+        ]
+      );
+    }
 
     await db.query(
       `UPDATE products SET updated_at = NOW() WHERE id = ANY($1::integer[])`,
