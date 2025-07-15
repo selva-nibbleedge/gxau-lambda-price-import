@@ -404,12 +404,26 @@ const readFilesFromS3 = async (prefix, db, processor, syncId) => {
 
     if (secondLatestFolder) {
       console.log("Processing second latest folder:", secondLatestFolder);
-      await processFolder(secondLatestFolder, allContents, type, db, processor);
+      await processFolder(
+        secondLatestFolder,
+        allContents,
+        type,
+        db,
+        processor,
+        importId
+      );
     }
 
     if (latestFolder) {
       console.log("Processing latest folder:", latestFolder);
-      await processFolder(latestFolder, allContents, type, db, processor);
+      await processFolder(
+        latestFolder,
+        allContents,
+        type,
+        db,
+        processor,
+        importId
+      );
     }
   } catch (err) {
     console.error("Error listing objects", err);
@@ -420,7 +434,14 @@ const readFilesFromS3 = async (prefix, db, processor, syncId) => {
  * Processes all files in a specific date folder
  * Handles file grouping, deduplication, and processing dispatch
  */
-const processFolder = async (folder, allContents, type, db, processor) => {
+const processFolder = async (
+  folder,
+  allContents,
+  type,
+  db,
+  processor,
+  importId
+) => {
   console.log("Processing folder:", folder);
 
   // Filter files for this folder
@@ -460,7 +481,7 @@ const processFolder = async (folder, allContents, type, db, processor) => {
         if (!dataRecord) {
           dataRecord = (
             await db.query(
-              `INSERT INTO daily_imports (document_id, file, type, date, created_at, updated_at, published_at) VALUES ($1, $2, $3, $4, $5, $6, $7) RETURNING *`,
+              `INSERT INTO daily_imports (document_id, file, type, date, created_at, updated_at, published_at, sync_id) VALUES ($1, $2, $3, $4, $5, $6, $7, $8) RETURNING *`,
               [
                 generateUuid(),
                 file.Key,
@@ -469,6 +490,7 @@ const processFolder = async (folder, allContents, type, db, processor) => {
                 new Date(),
                 new Date(),
                 new Date(),
+                importId,
               ]
             )
           ).rows[0];
@@ -481,11 +503,11 @@ const processFolder = async (folder, allContents, type, db, processor) => {
         );
 
         await db.query(
-          `UPDATE daily_imports SET data = $1, notes = $2, updated_at = $3 WHERE document_id = $4`,
+          `UPDATE daily_imports SET data = $1, notes = $2, sync_id = $3, updated_at = NOW(), published_at = NOW() WHERE document_id = $4`,
           [
             JSON.stringify(records, null, 2),
             records.length === 0 ? "No records found in csv" : null,
-            new Date(),
+            importId,
             dataRecord.document_id,
           ]
         );
@@ -542,7 +564,7 @@ const processFolder = async (folder, allContents, type, db, processor) => {
         if (!dataRecord) {
           dataRecord = (
             await db.query(
-              `INSERT INTO daily_imports (document_id, file, type, date, created_at, updated_at, published_at) VALUES ($1, $2, $3, $4, $5, $6, $7) RETURNING *`,
+              `INSERT INTO daily_imports (document_id, file, type, date, created_at, updated_at, published_at, sync_id) VALUES ($1, $2, $3, $4, $5, $6, $7, $8) RETURNING *`,
               [
                 generateUuid(),
                 file.Key,
@@ -551,6 +573,7 @@ const processFolder = async (folder, allContents, type, db, processor) => {
                 new Date(),
                 new Date(),
                 new Date(),
+                importId,
               ]
             )
           ).rows[0];
@@ -578,11 +601,11 @@ const processFolder = async (folder, allContents, type, db, processor) => {
         }
 
         await db.query(
-          `UPDATE daily_imports SET data = $1, notes = $2, updated_at = $3 WHERE document_id = $4`,
+          `UPDATE daily_imports SET data = $1, notes = $2, sync_id = $3, updated_at = NOW(), published_at = NOW() WHERE document_id = $4`,
           [
             JSON.stringify(records, null, 2),
             records.length === 0 ? "No records found in csv" : null,
-            new Date(),
+            importId,
             dataRecord.document_id,
           ]
         );

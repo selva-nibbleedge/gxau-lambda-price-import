@@ -35,8 +35,9 @@ const processLeverage = async (records, doc, db) => {
 
     if (leverageRecords.length > 0) {
       // Find the exposure info card
-      let exposure = (await db.query(
-        `SELECT 
+      let exposure = (
+        await db.query(
+          `SELECT 
             p.id AS product_id,
             p.ticker,
             info_card.infoCard,
@@ -86,9 +87,10 @@ const processLeverage = async (records, doc, db) => {
             LIMIT 1
           ) fund_overview ON TRUE
           WHERE p.ticker = ANY($1::text[])
-          ORDER BY p.id;`
-      ),
-      [tickers]).rows;
+          ORDER BY p.id;`,
+          [tickers]
+        )
+      ).rows;
 
       if (exposure.length < leverageRecords.length) {
         notes = `Product not found`;
@@ -97,6 +99,7 @@ const processLeverage = async (records, doc, db) => {
       console.log(exposure);
       const missingFundOverviews = exposure.filter((r) => !r.fundoverview);
       if (missingFundOverviews.length > 0) {
+        console.log("missing fund overviews", missingFundOverviews);
         const inserted = await db.query(
           `
             INSERT INTO components_section_fund_overviews (content)
@@ -136,6 +139,7 @@ const processLeverage = async (records, doc, db) => {
       });
 
       if (missingInfoCards.length > 0) {
+        console.log("missing info cards", missingInfoCards);
         const inserted = await db.query(
           `
             INSERT INTO components_component_info_list_cards (internal_id, heading, sub_heading)
@@ -167,6 +171,7 @@ const processLeverage = async (records, doc, db) => {
 
       const updatedInfoCards = exposure.filter((r) => r.infocard);
       if (updatedInfoCards.length > 0) {
+        console.log("updated info cards", updatedInfoCards);
         await db.query(
           `UPDATE components_component_info_list_cards SET sub_heading = $1 WHERE id = ANY($2::integer[])`,
           [`Data as of ${dateStr}`, updatedInfoCards.map((x) => x.infocard.id)]
