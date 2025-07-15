@@ -13,7 +13,11 @@ const MSAL_FOLDER_PATH = "gxaustralia/inbound/msal/";
  * @param {Object} db - Database connection
  */
 const processMsal = async (records, doc, uploadedFile, db) => {
+  let transaction;
   try {
+    await db.query("BEGIN");
+    transaction = true;
+
     const metalTickers = ["GOLD", "ETPMAG", "ETPMPD", "ETPMPM", "ETPMPT"];
 
     let notes = "";
@@ -161,16 +165,31 @@ const processMsal = async (records, doc, uploadedFile, db) => {
       [fundDownloads.map((x) => x.product_id)]
     );
 
+    await db.query("COMMIT");
+    transaction = false;
+
     await db.query(
       `UPDATE daily_imports SET processed = true, notes = $1, updated_at = $2 WHERE document_id = $3`,
       [notes, new Date(), doc.document_id]
     );
   } catch (e) {
     console.error("Error in processMsal:", e);
+
+    // Rollback transaction if it exists
+    if (transaction) {
+      try {
+        await db.query("ROLLBACK");
+      } catch (rollbackError) {
+        console.error("Error rolling back transaction:", rollbackError);
+      }
+    }
+
     await db.query(
       `UPDATE daily_imports SET processed = false, updated_at = $1, notes = $2 WHERE document_id = $3`,
-      [new Date(), e.toString(), doc.document_id]
+      [new Date(), e.toString().substring(0, 1000), doc.document_id] // Limit error message length
     );
+
+    throw e; // Re-throw to ensure Lambda reports failure
   }
 };
 

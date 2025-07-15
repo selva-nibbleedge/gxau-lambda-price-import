@@ -21,8 +21,18 @@ const PCF_FOLDER_PATH = "gxaustralia/inbound/pcf/";
  * @param {Object} db - Database connection
  */
 const processPcf = async (records, doc, uploadedFile, db) => {
+  let transaction;
   try {
-    const ticker = doc.file.split("/")[4].split("_")[1];
+    await db.query("BEGIN");
+    transaction = true;
+
+    const ticker =
+      doc.file.split("/").length >= 5
+        ? doc.file.split("/")[4].split("_").length > 0
+          ? doc.file.split("/")[4].split("_")[1].trim().toUpperCase()
+          : null
+        : null;
+
     if (!ticker) {
       throw new Error("Unable to extract ticker from file name");
     }
@@ -81,7 +91,7 @@ const processPcf = async (records, doc, uploadedFile, db) => {
         num_contracts_amount: safeParseFloat(
           record["Number of Contracts/Amount"]
         ),
-        ticker: ticker.toUpperCase(),
+        ticker: ticker,
       }));
 
       console.log(
@@ -180,7 +190,6 @@ const processPcf = async (records, doc, uploadedFile, db) => {
         `;
 
       if (pcfDataArray.length > 500) {
-        console.log("chunking pcfDataArray");
         const chunks = chunkArray(pcfDataArray, 500);
         for (const chunk of chunks) {
           await db.query(query, [ticker.toUpperCase(), JSON.stringify(chunk)]);
@@ -495,12 +504,32 @@ const processPcf = async (records, doc, uploadedFile, db) => {
       `UPDATE products SET updated_at = NOW(), pcf = $1 WHERE ticker = $2`,
       [uploadedFile, ticker]
     );
+
+    await db.query("COMMIT");
+    transaction = false;
+
+    await db.query(
+      `UPDATE daily_imports SET processed = true, notes = $1, updated_at = NOW() WHERE document_id = $2`,
+      [notes, doc.document_id]
+    );
   } catch (e) {
     console.error("Error in processPcf:", e);
+
+    // Rollback transaction if it exists
+    if (transaction) {
+      try {
+        await db.query("ROLLBACK");
+      } catch (rollbackError) {
+        console.error("Error rolling back transaction:", rollbackError);
+      }
+    }
+
     await db.query(
-      `UPDATE daily_imports SET processed = false, updated_at = $1, notes = $2 WHERE document_id = $3`,
-      [new Date(), e.toString(), doc.document_id]
+      `UPDATE daily_imports SET processed = false, updated_at = NOW(), notes = $1 WHERE document_id = $2`,
+      [e.toString().substring(0, 1000), doc.document_id]
     );
+
+    throw e; // Re-throw to ensure Lambda reports failure
   }
 };
 

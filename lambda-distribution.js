@@ -20,24 +20,51 @@ const DISTRIBUTION_FOLDER_PATH = "gxaustralia/inbound/distribution/";
  * @param {Object} db - Database connection
  */
 const processDistribution = async (records, doc, db) => {
+  let transaction;
   try {
+    await db.query("BEGIN");
+    transaction = true;
+
     const distributionRecords = [];
     distributionRecords.push(
       ...records
-        .filter((record) => record.fundid)
-        .map((record) => ({
-          announce_date: parseAsDate(record.announcedate),
-          ex_date: parseAsDate(record.exdate),
-          record_date: parseAsDate(record.recorddate),
-          pay_date: parseAsDate(record.paydate),
-          net_amount: safeParseFloat(record.netamount),
-          franking_level: safeParseFloat(record.frankinglevel),
-          type: record.type,
-          ticker: record.fundid.toUpperCase(),
-        }))
+        .filter((record) => record.fundid && record.exdate)
+        .map((record) => {
+          const exDate = parseAsDate(record.exdate);
+          if (!exDate || isNaN(exDate)) {
+            console.warn(`Invalid date for record: ${JSON.stringify(record)}`);
+            return null;
+          }
+
+          return {
+            announce_date: parseAsDate(record.announcedate),
+            ex_date: exDate,
+            record_date: parseAsDate(record.recorddate),
+            pay_date: parseAsDate(record.paydate),
+            net_amount: safeParseFloat(record.netamount),
+            franking_level: safeParseFloat(record.frankinglevel),
+            type: record.type,
+            ticker: record.fundid.trim().toUpperCase(),
+          };
+        })
     );
 
-    if (distributionRecords.length > 0) {
+    const uniqueTickers = [
+      ...new Set(distributionRecords.map((r) => r.ticker)),
+    ];
+    const existingProducts = await db.query(
+      `SELECT id, ticker FROM products WHERE UPPER(ticker) = ANY($1)`,
+      [uniqueTickers]
+    );
+
+    const validTickers = new Set(
+      existingProducts.rows.map((p) => p.ticker.toUpperCase())
+    );
+    const validRecords = distributionRecords.filter((r) =>
+      validTickers.has(r.ticker)
+    );
+
+    if (validRecords.length > 0) {
       // Bulk upsert query with linking tables
       const query = `
         WITH existing_distributions AS (
@@ -102,33 +129,55 @@ const processDistribution = async (records, doc, db) => {
         ON CONFLICT (product_distribution_id, product_id) DO NOTHING
       `;
 
-      if (distributionRecords.length > 500) {
-        const chunks = chunkArray(distributionRecords, 500);
+      if (validRecords.length > 500) {
+        const chunks = chunkArray(validRecords, 500);
         for (const chunk of chunks) {
           await db.query(query, [JSON.stringify(chunk)]);
         }
       } else {
-        await db.query(query, [JSON.stringify(distributionRecords)]);
+        await db.query(query, [JSON.stringify(validRecords)]);
       }
       console.log(
-        `Bulk upsert of ${distributionRecords.length} distribution records completed`
+        `Bulk upsert of ${validRecords.length} distribution records completed`
       );
+
+      await db.query("COMMIT");
+      transaction = false;
+
+      await db.query(
+        `UPDATE daily_imports SET processed = true, notes = $1, updated_at = $2 WHERE document_id = $3`,
+        [
+          `Processed ${validRecords.length} valid distribution records out of ${distributionRecords.length}`,
+          new Date(),
+          doc.document_id,
+        ]
+      );
+    } else {
+      await db.query("COMMIT");
+      transaction = false;
+      await db.query(
+        `UPDATE daily_imports SET processed = true, notes = $1, updated_at = $2 WHERE document_id = $3`,
+        ["No valid records to process", new Date(), doc.document_id]
+      );
+    }
+  } catch (e) {
+    console.error("Error in processDistribution:", e);
+
+    // Rollback transaction if it exists
+    if (transaction) {
+      try {
+        await db.query("ROLLBACK");
+      } catch (rollbackError) {
+        console.error("Error rolling back transaction:", rollbackError);
+      }
     }
 
     await db.query(
-      `UPDATE daily_imports SET processed = true, notes = $1, updated_at = $2 WHERE document_id = $3`,
-      [
-        `Processed ${distributionRecords.length} distribution records`,
-        new Date(),
-        doc.document_id,
-      ]
-    );
-  } catch (e) {
-    console.error("Error in processDistribution:", e);
-    await db.query(
       `UPDATE daily_imports SET processed = false, notes = $1, updated_at = $2 WHERE document_id = $3`,
-      [e.toString(), new Date(), doc.document_id]
+      [e.toString().substring(0, 1000), new Date(), doc.document_id] // Limit error message length
     );
+
+    throw e; // Re-throw to ensure Lambda reports failure
   }
 };
 

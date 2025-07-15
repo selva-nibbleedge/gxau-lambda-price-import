@@ -17,23 +17,35 @@ const LEVERAGE_FOLDER_PATH = "gxaustralia/inbound/leverage/";
  * @param {Object} db - Database connection
  */
 const processLeverage = async (records, doc, db) => {
+  let transaction;
   try {
+    await db.query("BEGIN");
+    transaction = true;
+
     const date = getDateFromFileName(doc.file);
 
-    const leverageRecords = [];
-
-    leverageRecords.push(
-      ...records
-        .filter((record) => record.fundid)
-        .map((record) => ({
-          ticker: record.fundid.toUpperCase(),
-          exposure: record.exposure,
-        }))
+    const leverageRecords = records
+      .filter((record) => record.fundid && record.exposure)
+      .map((record) => ({
+        ticker: record.fundid.trim().toUpperCase(),
+        exposure: record.exposure,
+      }));
+    const uniqueTickers = [...new Set(leverageRecords.map((r) => r.ticker))];
+    const existingProducts = await db.query(
+      `SELECT id, ticker FROM products WHERE UPPER(ticker) = ANY($1)`,
+      [uniqueTickers]
     );
-    const tickers = leverageRecords.map((t) => t.ticker);
+
+    const validTickers = new Set(
+      existingProducts.rows.map((p) => p.ticker.toUpperCase())
+    );
+    const validRecords = leverageRecords.filter((r) =>
+      validTickers.has(r.ticker)
+    );
+
     let notes = "";
 
-    if (leverageRecords.length > 0) {
+    if (validRecords.length > 0) {
       // Find the exposure info card
       let exposure = (
         await db.query(
@@ -92,7 +104,7 @@ const processLeverage = async (records, doc, db) => {
         )
       ).rows;
 
-      if (exposure.length < leverageRecords.length) {
+      if (exposure.length < validRecords.length) {
         notes = `Product not found`;
       }
 
@@ -182,7 +194,7 @@ const processLeverage = async (records, doc, db) => {
       const updateItems = [];
 
       for (const row of exposure) {
-        const record = leverageRecords.find((r) => r.ticker === row.ticker);
+        const record = validRecords.find((r) => r.ticker === row.ticker);
         const exposureValue =
           (parseFloat(record.exposure) * 100).toFixed(2) + "%";
 
@@ -208,46 +220,50 @@ const processLeverage = async (records, doc, db) => {
         }
       }
 
-      const insertedItems = await db.query(
-        `
-        INSERT INTO components_component_info_list_items (label, value_type, text_value, internal_id)
-        SELECT * FROM UNNEST (
-          $1::text[], $2::text[], $3::text[], $4::text[]
-        )
-        RETURNING id
-      `,
-        [
-          insertItems.map((i) => i.label),
-          insertItems.map((i) => i.valueType),
-          insertItems.map((i) => i.textValue),
-          insertItems.map((i) => i.internalId),
-        ]
-      );
+      if (insertItems.length > 0) {
+        const insertedItems = await db.query(
+          `
+          INSERT INTO components_component_info_list_items (label, value_type, text_value, internal_id)
+          SELECT * FROM UNNEST (
+            $1::text[], $2::text[], $3::text[], $4::text[]
+          )
+          RETURNING id
+        `,
+          [
+            insertItems.map((i) => i.label),
+            insertItems.map((i) => i.valueType),
+            insertItems.map((i) => i.textValue),
+            insertItems.map((i) => i.internalId),
+          ]
+        );
 
-      await db.query(
-        `
-        INSERT INTO components_component_info_list_cards_cmps (entity_id, component_type, field, cmp_id)
-        SELECT * FROM UNNEST($1::integer[], $2::text[], $3::text[], $4::integer[])
-      `,
-        [
-          insertItems.map((i) => i.entityId),
-          insertItems.map(() => "component.info-list-item"),
-          insertItems.map(() => "infoList"),
-          insertedItems.rows.map((i) => i.id),
-        ]
-      );
+        await db.query(
+          `
+          INSERT INTO components_component_info_list_cards_cmps (entity_id, component_type, field, cmp_id)
+          SELECT * FROM UNNEST($1::integer[], $2::text[], $3::text[], $4::integer[])
+        `,
+          [
+            insertItems.map((i) => i.entityId),
+            insertItems.map(() => "component.info-list-item"),
+            insertItems.map(() => "infoList"),
+            insertedItems.rows.map((i) => i.id),
+          ]
+        );
+      }
 
-      await db.query(
-        `
-        UPDATE components_component_info_list_items
-        SET text_value = new_values.text_value
-        FROM (
-          SELECT UNNEST($1::integer[]) AS id, UNNEST($2::text[]) AS text_value
-        ) AS new_values
-        WHERE components_component_info_list_items.id = new_values.id
-      `,
-        [updateItems.map((i) => i.id), updateItems.map((i) => i.textValue)]
-      );
+      if (updateItems.length > 0) {
+        await db.query(
+          `
+          UPDATE components_component_info_list_items
+          SET text_value = new_values.text_value
+          FROM (
+            SELECT UNNEST($1::integer[]) AS id, UNNEST($2::text[]) AS text_value
+          ) AS new_values
+          WHERE components_component_info_list_items.id = new_values.id
+        `,
+          [updateItems.map((i) => i.id), updateItems.map((i) => i.textValue)]
+        );
+      }
 
       await db.query(
         `
@@ -255,18 +271,40 @@ const processLeverage = async (records, doc, db) => {
       `,
         [tickers]
       );
+
+      await db.query("COMMIT");
+      transaction = false;
+
+      await db.query(
+        `UPDATE daily_imports SET processed = true, notes = $1, updated_at = $2 WHERE document_id = $3`,
+        [notes, new Date(), doc.document_id]
+      );
+    } else {
+      await db.query("COMMIT");
+      transaction = false;
+      await db.query(
+        `UPDATE daily_imports SET processed = true, notes = $1, updated_at = $2 WHERE document_id = $3`,
+        ["No valid records to process", new Date(), doc.document_id]
+      );
+    }
+  } catch (e) {
+    console.error("Error in processLeverage:", e);
+
+    // Rollback transaction if it exists
+    if (transaction) {
+      try {
+        await db.query("ROLLBACK");
+      } catch (rollbackError) {
+        console.error("Error rolling back transaction:", rollbackError);
+      }
     }
 
     await db.query(
-      `UPDATE daily_imports SET processed = true, notes = $1, updated_at = $2 WHERE document_id = $3`,
-      [notes, new Date(), doc.document_id]
-    );
-  } catch (e) {
-    console.error("Error in processLeverage:", e);
-    await db.query(
       `UPDATE daily_imports SET processed = false, notes = $1, updated_at = $2 WHERE document_id = $3`,
-      [e.toString(), new Date(), doc.document_id]
+      [e.toString().substring(0, 1000), new Date(), doc.document_id] // Limit error message length
     );
+
+    throw e; // Re-throw to ensure Lambda reports failure
   }
 };
 

@@ -13,8 +13,18 @@ const NAV_HISTORY_FOLDER_PATH = "gxaustralia/inbound/nav/";
  * @param {Object} db - Database connection
  */
 const processNavHistory = async (records, doc, uploadedFile, db) => {
+  let transaction;
   try {
-    const ticker = doc.file.split("/")[4].split("_")[0];
+    await db.query("BEGIN");
+    transaction = true;
+
+    const ticker =
+      doc.file.split("/").length >= 5
+        ? doc.file.split("/")[4].split("_").length > 0
+          ? doc.file.split("/")[4].split("_")[0].trim().toUpperCase()
+          : null
+        : null;
+
     if (!ticker) {
       throw new Error("Unable to extract ticker from file name");
     }
@@ -208,16 +218,31 @@ const processNavHistory = async (records, doc, uploadedFile, db) => {
       [fundNav.map((x) => x.product_id)]
     );
 
+    await db.query("COMMIT");
+    transaction = false;
+
     await db.query(
       `UPDATE daily_imports SET processed = true, notes = $1, updated_at = $2 WHERE document_id = $3`,
       [notes, new Date(), doc.document_id]
     );
   } catch (e) {
     console.error("Error in processNavHistory:", e);
+
+    // Rollback transaction if it exists
+    if (transaction) {
+      try {
+        await db.query("ROLLBACK");
+      } catch (rollbackError) {
+        console.error("Error rolling back transaction:", rollbackError);
+      }
+    }
+
     await db.query(
       `UPDATE daily_imports SET processed = false, notes = $1, updated_at = $2 WHERE document_id = $3`,
-      [e.toString(), new Date(), doc.document_id]
+      [e.toString().substring(0, 1000), new Date(), doc.document_id] // Limit error message length
     );
+
+    throw e; // Re-throw to ensure Lambda reports failure
   }
 };
 

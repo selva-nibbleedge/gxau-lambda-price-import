@@ -20,20 +20,46 @@ const FUND_FOLDER_PATH = "gxaustralia/inbound/fund/";
  * @param {Object} db - Database connection
  */
 const processFund = async (records, doc, db) => {
+  let transaction;
   try {
+    // Start transaction
+    await db.query("BEGIN");
+    transaction = true;
+
     const timeseriesRecords = [
       ...records
-        .filter((record) => !!record.fundid)
-        .map((record) => ({
-          valuation_date: parseAsDate(record.valuationdate),
-          aum: safeParseFloat(record.fundaum),
-          nav: safeParseFloat(record.fundnav),
-          units: safeParseInt(record.fundunits),
-          ticker: record.fundid,
-        })),
+        .filter((record) => record.fundid && record.valuationdate)
+        .map((record) => {
+          const valuationDate = parseAsDate(record.valuationdate);
+          if (!valuationDate || isNaN(valuationDate)) {
+            console.warn(`Invalid date for record: ${JSON.stringify(record)}`);
+            return null;
+          }
+
+          return {
+            valuation_date: valuationDate,
+            aum: safeParseFloat(record.fundaum),
+            nav: safeParseFloat(record.fundnav),
+            units: safeParseInt(record.fundunits),
+            ticker: record.fundid.trim().toUpperCase(),
+          };
+        }),
     ];
 
-    if (timeseriesRecords.length > 0) {
+    const uniqueTickers = [...new Set(timeseriesRecords.map((r) => r.ticker))];
+    const existingProducts = await db.query(
+      `SELECT id, ticker FROM products WHERE UPPER(ticker) = ANY($1)`,
+      [uniqueTickers]
+    );
+
+    const validTickers = new Set(
+      existingProducts.rows.map((p) => p.ticker.toUpperCase())
+    );
+    const validRecords = timeseriesRecords.filter((r) =>
+      validTickers.has(r.ticker)
+    );
+
+    if (validRecords.length > 0) {
       // Bulk upsert query with linking tables
       const query = `
         WITH existing_timeseries AS (
@@ -88,33 +114,55 @@ const processFund = async (records, doc, db) => {
         ON CONFLICT (product_daily_timeseries_id, product_id) DO NOTHING
       `;
 
-      if (timeseriesRecords.length > 500) {
-        const chunks = chunkArray(timeseriesRecords, 500);
+      if (validRecords.length > 500) {
+        const chunks = chunkArray(validRecords, 500);
         for (const chunk of chunks) {
           await db.query(query, [JSON.stringify(chunk)]);
         }
       } else {
-        await db.query(query, [JSON.stringify(timeseriesRecords)]);
+        await db.query(query, [JSON.stringify(validRecords)]);
       }
       console.log(
-        `Bulk upsert of ${timeseriesRecords.length} timeseries records completed`
+        `Bulk upsert of ${validRecords.length} timeseries records completed`
       );
+
+      await db.query("COMMIT");
+      transaction = false;
+
+      await db.query(
+        `UPDATE daily_imports SET processed = true, notes = $1, updated_at = $2 WHERE document_id = $3`,
+        [
+          `Processed ${validRecords.length} valid timeseries records out of ${timeseriesRecords.length}`,
+          new Date(),
+          doc.document_id,
+        ]
+      );
+    } else {
+      await db.query("COMMIT");
+      transaction = false;
+      await db.query(
+        `UPDATE daily_imports SET processed = true, notes = $1, updated_at = $2 WHERE document_id = $3`,
+        ["No valid records to process", new Date(), doc.document_id]
+      );
+    }
+  } catch (e) {
+    console.error("Error in processFund:", e);
+
+    // Rollback transaction if it exists
+    if (transaction) {
+      try {
+        await db.query("ROLLBACK");
+      } catch (rollbackError) {
+        console.error("Error rolling back transaction:", rollbackError);
+      }
     }
 
     await db.query(
-      `UPDATE daily_imports SET processed = true, notes = $1, updated_at = $2 WHERE document_id = $3`,
-      [
-        `Processed ${timeseriesRecords.length} timeseries records`,
-        new Date(),
-        doc.document_id,
-      ]
-    );
-  } catch (e) {
-    console.error("Error in processFund:", e);
-    await db.query(
       `UPDATE daily_imports SET processed = false, notes = $1, updated_at = $2 WHERE document_id = $3`,
-      [e.toString(), new Date(), doc.document_id]
+      [e.toString().substring(0, 1000), new Date(), doc.document_id] // Limit error message length
     );
+
+    throw e; // Re-throw to ensure Lambda reports failure
   }
 };
 

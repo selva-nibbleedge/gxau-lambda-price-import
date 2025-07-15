@@ -20,12 +20,17 @@ const PERFORMANCE_FOLDER_PATH = "gxaustralia/inbound/performance/";
  */
 const processPerformance = async (records, doc, db) => {
   try {
-    const performanceRecords = [];
-    performanceRecords.push(
-      ...records
-        .filter((record) => record.fundid)
-        .map((record) => ({
-          as_of_date: parseAsDate(record["as_of_date"]),
+    const performanceRecords = records
+      .filter((record) => record.fundid && record.as_of_date)
+      .map((record) => {
+        const asOfDate = parseAsDate(record.as_of_date);
+        if (!asOfDate || isNaN(asOfDate)) {
+          console.warn(`Invalid date for record: ${JSON.stringify(record)}`);
+          return null;
+        }
+
+        return {
+          as_of_date: asOfDate,
           one_month: safeParseFloat(record["1mo"]),
           three_month: safeParseFloat(record["3mo"]),
           ytd: safeParseFloat(record["ytd"]),
@@ -58,11 +63,23 @@ const processPerformance = async (records, doc, db) => {
           five_year_td: safeParseFloat(record["5yr_td"]),
           ten_year_td: safeParseFloat(record["10yr_td"]),
           inception_td: safeParseFloat(record["inception_td"]),
-          ticker: record.fundid,
-        }))
+          ticker: record.fundid.trim().toUpperCase(),
+        };
+      });
+
+    const uniqueTickers = [...new Set(performanceRecords.map((r) => r.ticker))];
+    const existingProducts = await db.query(
+      `SELECT id, ticker FROM products WHERE UPPER(ticker) = ANY($1)`,
+      [uniqueTickers]
+    );
+    const validTickers = new Set(
+      existingProducts.rows.map((p) => p.ticker.toUpperCase())
+    );
+    const validRecords = performanceRecords.filter((r) =>
+      validTickers.has(r.ticker)
     );
 
-    if (performanceRecords.length > 0) {
+    if (validRecords.length > 0) {
       // Bulk upsert query with linking tables
       const query = `
         WITH existing_performances AS (
@@ -186,33 +203,55 @@ const processPerformance = async (records, doc, db) => {
         ON CONFLICT (product_performance_id, product_id) DO NOTHING
       `;
 
-      if (performanceRecords.length > 500) {
-        const chunks = chunkArray(performanceRecords, 500);
+      if (validRecords.length > 500) {
+        const chunks = chunkArray(validRecords, 500);
         for (const chunk of chunks) {
           await db.query(query, [JSON.stringify(chunk)]);
         }
       } else {
-        await db.query(query, [JSON.stringify(performanceRecords)]);
+        await db.query(query, [JSON.stringify(validRecords)]);
       }
       console.log(
-        `Bulk upsert of ${performanceRecords.length} performance records completed`
+        `Bulk upsert of ${validRecords.length} performance records completed`
       );
+
+      await db.query("COMMIT");
+      transaction = false;
+
+      await db.query(
+        `UPDATE daily_imports SET processed = true, notes = $1, updated_at = $2 WHERE document_id = $3`,
+        [
+          `Processed ${validRecords.length} valid performance records out of ${performanceRecords.length}`,
+          new Date(),
+          doc.document_id,
+        ]
+      );
+    } else {
+      await db.query("COMMIT");
+      transaction = false;
+      await db.query(
+        `UPDATE daily_imports SET processed = true, notes = $1, updated_at = $2 WHERE document_id = $3`,
+        ["No valid records to process", new Date(), doc.document_id]
+      );
+    }
+  } catch (e) {
+    console.error("Error in processPerformance:", e);
+
+    // Rollback transaction if it exists
+    if (transaction) {
+      try {
+        await db.query("ROLLBACK");
+      } catch (rollbackError) {
+        console.error("Error rolling back transaction:", rollbackError);
+      }
     }
 
     await db.query(
-      `UPDATE daily_imports SET processed = true, notes = $1, updated_at = $2 WHERE document_id = $3`,
-      [
-        `Processed ${performanceRecords.length} performance records`,
-        new Date(),
-        doc.document_id,
-      ]
-    );
-  } catch (e) {
-    console.error("Error in processPerformance:", e);
-    await db.query(
       `UPDATE daily_imports SET processed = false, notes = $1, updated_at = $2 WHERE document_id = $3`,
-      [e.toString(), new Date(), doc.document_id]
+      [e.toString().substring(0, 1000), new Date(), doc.document_id] // Limit error message length
     );
+
+    throw e; // Re-throw to ensure Lambda reports failure
   }
 };
 
