@@ -509,8 +509,8 @@ const processPcf = async (records, doc, uploadedFile, db) => {
     transaction = false;
 
     await db.query(
-      `UPDATE daily_imports SET processed = true, notes = $1, updated_at = NOW() WHERE document_id = $2`,
-      [notes, doc.document_id]
+      `UPDATE daily_imports SET processed = true, updated_at = NOW() WHERE document_id = $1`,
+      [doc.document_id]
     );
   } catch (e) {
     console.error("Error in processPcf:", e);

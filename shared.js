@@ -301,6 +301,9 @@ const downloadCsv = async (path, doc, uploadToMedia = false) => {
 const readFilesFromS3 = async (prefix, db, processor, syncId, isLast) => {
   try {
     console.log("Reading files from S3", syncId);
+    const type = prefix.split("/").length >= 3 ? prefix.split("/")[2] : null;
+    if (!type) throw new Error(`Prefix is not valid: ${prefix}`);
+
     const importId = syncId || generateUuid();
     const existingSync = (
       await db.query(`SELECT * FROM sync_processes WHERE sync_id = $1`, [
@@ -337,8 +340,6 @@ const readFilesFromS3 = async (prefix, db, processor, syncId, isLast) => {
         ]
       );
     }
-    const type = prefix.split("/").length >= 3 ? prefix.split("/")[2] : null;
-    if (!type) throw new Error(`Prefix is not valid: ${prefix}`);
 
     // S3 file listing with pagination
     const params = { Bucket: "globalx-sftp-data", Prefix: prefix };
@@ -493,8 +494,8 @@ const readFilesFromS3 = async (prefix, db, processor, syncId, isLast) => {
     console.error("Error listing objects", err);
     if (syncId) {
       await db.query(
-        `UPDATE sync_processes SET sync_status = 'error ', end_time = NOW(), updated_at = NOW(), published_at = NOW(), message = $1 WHERE sync_id = $2`,
-        [err.toString().substring(0, 1000), importId]
+        `UPDATE sync_processes SET sync_status = 'error', end_time = NOW(), updated_at = NOW(), published_at = NOW(), message = $1 WHERE sync_id = $2`,
+        [err.toString().substring(0, 1000), syncId]
       );
     }
     throw err;

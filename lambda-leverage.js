@@ -42,6 +42,7 @@ const processLeverage = async (records, doc, db) => {
     const validRecords = leverageRecords.filter((r) =>
       validTickers.has(r.ticker)
     );
+    const tickers = validRecords.map((r) => r.ticker);
 
     let notes = "";
 
