@@ -35,8 +35,8 @@ const processNavHistory = async (records, doc, uploadedFile, db) => {
         `SELECT 
           p.id AS product_id,
           p.ticker,
-          fund_nav_data.fund_nav,
-          fund_overview_data.fund_overview
+          fund_nav.fundnav,
+          fund_overview.fundoverview
         FROM products p
 
         -- Fund Nav object
@@ -58,7 +58,7 @@ const processNavHistory = async (records, doc, uploadedFile, db) => {
             'show_i_nav', cfn.show_i_nav,
             'subheading', cfn.subheading,
             'nav_history_link', cfn.nav_history_link
-          ) AS fund_nav
+          ) AS fundnav
           FROM products_cmps pc
           JOIN components_section_fund_overviews csfo ON pc.cmp_id = csfo.id
           JOIN components_section_fund_overviews_cmps csfoc ON csfo.id = csfoc.entity_id 
@@ -69,21 +69,21 @@ const processNavHistory = async (records, doc, uploadedFile, db) => {
             AND csfoc.component_type = 'component.fund-nav'
           ORDER BY csfoc.order
           LIMIT 1
-        ) fund_nav_data ON TRUE
+        ) fund_nav ON TRUE
 
         -- Fund Overview object
         LEFT JOIN LATERAL (
           SELECT json_build_object(
             'id', csfo.id,
             'content', csfo.content
-          ) AS fund_overview
+          ) AS fundoverview
           FROM products_cmps pc
           JOIN components_section_fund_overviews csfo ON pc.cmp_id = csfo.id
           WHERE pc.entity_id = p.id
             AND pc.component_type = 'section.fund-overview'
             AND pc.field = 'fundOverview'
           LIMIT 1
-        ) fund_overview_data ON TRUE
+        ) fund_overview ON TRUE
 
         WHERE p.ticker = $1
         ORDER BY p.id;
@@ -133,6 +133,7 @@ const processNavHistory = async (records, doc, uploadedFile, db) => {
     const updateFundNavs = [];
 
     for (const row of fundNav) {
+      console.log("row", row);
       if (!row.fundnav) {
         insertFundNavs.push({
           heading: "Nav Information",
@@ -159,6 +160,9 @@ const processNavHistory = async (records, doc, uploadedFile, db) => {
         });
       }
     }
+
+    console.log("insertFundNavs", insertFundNavs);
+    console.log("updateFundNavs", updateFundNavs);
 
     if (insertFundNavs.length > 0) {
       const insertedFundNavs = await db.query(
@@ -187,10 +191,10 @@ const processNavHistory = async (records, doc, uploadedFile, db) => {
 
       // add the fund nav to the product
       await db.query(
-        `INSERT INTO products_cmps (entity_id, component_type, field, cmp_id)
+        `INSERT INTO components_section_fund_overviews_cmps (entity_id, component_type, field, cmp_id)
         SELECT * FROM UNNEST($1::integer[], $2::text[], $3::text[], $4::integer[])`,
         [
-          insertedFundNavs.rows.map((x) => x.entityId),
+          insertFundNavs.map((x) => x.entityId),
           insertFundNavs.map(() => "component.fund-nav"),
           insertFundNavs.map(() => "fundNav"),
           insertedFundNavs.rows.map((x) => x.id),

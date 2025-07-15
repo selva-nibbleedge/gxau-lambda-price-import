@@ -174,8 +174,8 @@ const processPcf = async (records, doc, uploadedFile, db) => {
               num_contracts_amount = x.num_contracts_amount,
               updated_at = NOW()
             FROM pcf_input x
-            LEFT JOIN existing_pcfs ep ON ep.date = x.date AND ep.name = x.name
-            WHERE ep.id IS NOT NULL
+            JOIN existing_pcfs ep ON ep.date = x.date AND ep.name = x.name
+            WHERE pp.id = ep.id
             RETURNING pp.id
           )
           INSERT INTO product_pcfs_product_lnk (product_pcf_id, product_id)

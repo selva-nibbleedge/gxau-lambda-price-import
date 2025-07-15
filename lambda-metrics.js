@@ -22,7 +22,12 @@ const processMetrics = async (record, doc, db) => {
     await db.query("BEGIN");
     transaction = true;
 
-    const metrics = record; // Metrics uses first record only
+    // remove empty keys and values
+    const metrics = Object.fromEntries(
+      Object.entries(record).filter(
+        ([key, value]) => key !== "" && value !== ""
+      )
+    );
     if (!metrics) {
       throw new Error("No metrics found");
     }
@@ -50,8 +55,8 @@ const processMetrics = async (record, doc, db) => {
         `SELECT 
             p.id AS product_id,
             p.ticker,
-            infoCard.info_card,
-            fundOverview.fund_overview
+            info_card.infocard,
+            fund_overview.fundoverview
           FROM products p
           LEFT JOIN LATERAL (
             SELECT json_build_object(
@@ -66,7 +71,7 @@ const processMetrics = async (record, doc, db) => {
                 'text_value', ili.text_value,
                 'internal_id', ili.internal_id
               ) ORDER BY ilcc.order), '[]'::json)
-            ) AS info_card
+            ) AS infocard
             FROM products_cmps pc
             JOIN components_section_fund_overviews csfo ON pc.cmp_id = csfo.id
             JOIN components_section_fund_overviews_cmps csfoc ON csfo.id = csfoc.entity_id
@@ -80,19 +85,19 @@ const processMetrics = async (record, doc, db) => {
               AND (ilc.heading = 'Portfolio Characteristics' OR ilc.internal_id = 'portfolio-characteristics')
             GROUP BY ilc.id, ilc.heading, ilc.sub_heading, ilc.internal_id
             LIMIT 1
-          ) infoCard ON TRUE
+          ) info_card ON TRUE
           LEFT JOIN LATERAL (
             SELECT json_build_object(
               'id', csfo.id,
               'content', csfo.content
-            ) AS fund_overview
+            ) AS fundoverview
             FROM products_cmps pc
             JOIN components_section_fund_overviews csfo ON pc.cmp_id = csfo.id
             WHERE pc.entity_id = p.id
               AND pc.component_type = 'section.fund-overview'
               AND pc.field = 'fundOverview'
             LIMIT 1
-          ) fundOverview ON TRUE
+          ) fund_overview ON TRUE
           WHERE p.ticker = $1
           ORDER BY p.id;
           `,
@@ -191,18 +196,19 @@ const processMetrics = async (record, doc, db) => {
     const deleteItems = [];
 
     for (const row of portfolioCharacteristics) {
+      console.log("row", row);
       // for each info list item, update the text value with the metric
       const infoItemsToUpdate = (row.infocard.info_list || []).filter((x) =>
         Object.keys(metrics).includes(x.label)
       );
-      updateItems.push([
+      updateItems.push(
         ...infoItemsToUpdate.map((x) => {
           return {
             id: x.id,
             textValue: metrics[x.label].toString(),
           };
-        }),
-      ]);
+        })
+      );
 
       // remove the info list items that are no longer in the metrics
       const infoItemsToRemove = (row.infocard.info_list || []).filter(
@@ -218,7 +224,7 @@ const processMetrics = async (record, doc, db) => {
           x.toLowerCase() !== "date"
       );
 
-      insertItems.push([
+      insertItems.push(
         ...infoItemsToAdd.map((x) => {
           return {
             label: x,
@@ -228,9 +234,12 @@ const processMetrics = async (record, doc, db) => {
             entityId: row.infocard.id,
             order: Object.keys(metrics).findIndex((y) => y === x) + 1,
           };
-        }),
-      ]);
+        })
+      );
     }
+    console.log("insertItems", insertItems);
+    console.log("updateItems", updateItems);
+    console.log("deleteItems", deleteItems);
     if (insertItems.length > 0) {
       const insertedItems = await db.query(
         `INSERT INTO components_component_info_list_items (label, value_type, text_value, internal_id)
@@ -251,7 +260,7 @@ const processMetrics = async (record, doc, db) => {
         SELECT * FROM UNNEST($1::integer[], $2::text[], $3::text[], $4::integer[], $5::integer[])
       `,
         [
-          insertedItems.rows.map((x) => x.entityId),
+          insertItems.map((x) => x.entityId),
           insertItems.map(() => "component.info-list-item"),
           insertItems.map(() => "infoList"),
           insertedItems.rows.map((x) => x.id),

@@ -86,7 +86,7 @@ const processFund = async (records, doc, db) => {
           SELECT 
             gen_random_uuid(), x.valuation_date, x.aum, x.nav, x.units, x.ticker, NOW(), NOW(), NOW()
           FROM timeseries_input x
-          LEFT JOIN existing_timeseries et ON et.valuation_date = x.valuation_date AND LOWER(et.ticker) = LOWER(x.ticker)
+          LEFT JOIN existing_timeseries et ON et.valuation_date = x.valuation_date AND et.ticker = x.ticker
           WHERE et.id IS NULL
           RETURNING id, notes
         ),
@@ -99,8 +99,8 @@ const processFund = async (records, doc, db) => {
             notes = x.ticker,
             updated_at = NOW()
           FROM timeseries_input x
-          LEFT JOIN existing_timeseries et ON et.valuation_date = x.valuation_date AND LOWER(et.ticker) = LOWER(x.ticker)
-          WHERE et.id IS NOT NULL
+          JOIN existing_timeseries et ON et.valuation_date = x.valuation_date AND et.ticker = x.ticker
+          WHERE pdt.id = et.id
           RETURNING pdt.id, pdt.notes
         )
         INSERT INTO product_daily_timeserieses_product_lnk (product_daily_timeseries_id, product_id)

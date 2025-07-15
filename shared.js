@@ -491,6 +491,13 @@ const readFilesFromS3 = async (prefix, db, processor, syncId, isLast) => {
     }
   } catch (err) {
     console.error("Error listing objects", err);
+    if (syncId) {
+      await db.query(
+        `UPDATE sync_processes SET sync_status = 'error ', end_time = NOW(), updated_at = NOW(), published_at = NOW(), message = $1 WHERE sync_id = $2`,
+        [err.toString().substring(0, 1000), importId]
+      );
+    }
+    throw err;
   }
 };
 
