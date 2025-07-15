@@ -477,7 +477,7 @@ const readFilesFromS3 = async (prefix, db, processor, syncId, isLast) => {
         processor,
         importId
       );
-      if (isLast) {
+      if (isLast === true || isLast === undefined) {
         await db.query(
           `UPDATE sync_processes SET processed_files = processed_files + 1, sync_status = 'completed', end_time = NOW(), updated_at = NOW(), published_at = NOW() WHERE sync_id = $1`,
           [importId]
