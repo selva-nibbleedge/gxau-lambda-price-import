@@ -300,6 +300,7 @@ const downloadCsv = async (path, doc, uploadToMedia = false) => {
  */
 const readFilesFromS3 = async (prefix, db, processor, syncId) => {
   try {
+    console.log("Reading files from S3", syncId);
     const importId = syncId || generateUuid();
     const existingSync = (
       await db.query(`SELECT * FROM sync_processes WHERE sync_id = $1`, [
@@ -477,7 +478,7 @@ const readFilesFromS3 = async (prefix, db, processor, syncId) => {
         importId
       );
       await db.query(
-        `UPDATE sync_processes SET processed_files = processed_files + 1, updated_at = NOW(), published_at = NOW() WHERE sync_id = $1`,
+        `UPDATE sync_processes SET processed_files = processed_files + 1, sync_status = 'completed', updated_at = NOW(), published_at = NOW() WHERE sync_id = $1`,
         [importId]
       );
     }
