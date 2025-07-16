@@ -104,7 +104,7 @@ const processPcf = async (records, doc, uploadedFile, db) => {
       // Complex bulk upsert query with linking tables
       const query = `
           WITH existing_pcfs AS (
-            SELECT pp.id, pp.date, pp.name
+            SELECT pp.id, pp.date, pp.name, pp.weight, p.ticker
             FROM product_pcfs pp
             JOIN product_pcfs_product_lnk ppl ON pp.id = ppl.product_pcf_id
             JOIN products p ON p.id = ppl.product_id
@@ -149,7 +149,7 @@ const processPcf = async (records, doc, uploadedFile, db) => {
               x.notional_value_base_ccy, x.multiplier, x.security_type,
               x.num_contracts_amount, NOW(), NOW()
             FROM pcf_input x
-            LEFT JOIN existing_pcfs ep ON ep.date = x.date AND ep.name = x.name
+            LEFT JOIN existing_pcfs ep ON ep.date = x.date AND ep.name = x.name AND ep.weight = x.weight AND ep.ticker = x.ticker
             WHERE ep.id IS NULL
             RETURNING id
           ),
@@ -174,7 +174,7 @@ const processPcf = async (records, doc, uploadedFile, db) => {
               num_contracts_amount = x.num_contracts_amount,
               updated_at = NOW()
             FROM pcf_input x
-            JOIN existing_pcfs ep ON ep.date = x.date AND ep.name = x.name
+            JOIN existing_pcfs ep ON ep.date = x.date AND ep.name = x.name AND ep.weight = x.weight AND ep.ticker = x.ticker
             WHERE pp.id = ep.id
             RETURNING pp.id
           )
@@ -192,6 +192,7 @@ const processPcf = async (records, doc, uploadedFile, db) => {
       if (pcfDataArray.length > 500) {
         const chunks = chunkArray(pcfDataArray, 500);
         for (const chunk of chunks) {
+          console.log("chunk", chunk.slice(0, 3));
           await db.query(query, [ticker.toUpperCase(), JSON.stringify(chunk)]);
         }
       } else {
