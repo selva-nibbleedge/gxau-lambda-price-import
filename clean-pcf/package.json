@@ -1,0 +1,27 @@
+{
+  "name": "lambda-clean-pcf",
+  "version": "1.0.0",
+  "description": "AWS Lambda function for cleaning PCF data",
+  "main": "lambda-clean-pcf.js",
+  "scripts": {
+    "test": "echo \"Error: no test specified\" && exit 1"
+  },
+  "dependencies": {
+    "pg": "^8.12.0"
+  },
+  "devDependencies": {
+    "@types/node": "^20.0.0"
+  },
+  "engines": {
+    "node": ">=18.0.0"
+  },
+  "keywords": [
+    "aws",
+    "lambda",
+    "postgresql",
+    "pcf",
+    "clean"
+  ],
+  "author": "",
+  "license": "ISC"
+}
