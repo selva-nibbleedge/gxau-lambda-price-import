@@ -322,7 +322,7 @@ const processPcf = async (records, doc, uploadedFile, db) => {
             `INSERT INTO components_section_fund_overviews_cmps (entity_id, component_type, field, cmp_id, "order")
             SELECT * FROM UNNEST($1::integer[], $2::text[], $3::text[], $4::integer[], $5::integer[])`,
             [
-              missingInfoCard.map((x) => x.product_id),
+              missingInfoCard.map((x) => x.infocard.id),
               missingInfoCard.map(() => "component.info-list-card"),
               missingInfoCard.map(() => "otherInfoList"),
               inserted.rows.map((x) => x.id),
@@ -428,6 +428,12 @@ const processPcf = async (records, doc, uploadedFile, db) => {
                 (x) => x.label === "PCF"
               );
               if (pcf) {
+                if (pcf.value_type !== "Link") {
+                  await db.query(
+                    `UPDATE components_component_info_list_items SET value_type = 'Link' WHERE id = $1`,
+                    [pcf.id]
+                  );
+                }
                 const existingLink = (
                   await db.query(
                     `SELECT * FROM components_component_info_list_items_cmps WHERE entity_id = $1 AND component_type = 'component.link' AND field = 'linkValue'`,
@@ -470,7 +476,7 @@ const processPcf = async (records, doc, uploadedFile, db) => {
           );
 
           await db.query(
-            `INSERT INTO components_component_info_list_items_cmps (entity_id, component_type, field, cmp_id, "order")
+            `INSERT INTO components_component_info_list_cards_cmps (entity_id, component_type, field, cmp_id, "order")
             SELECT * FROM UNNEST($1::integer[], $2::text[], $3::text[], $4::integer[], $5::integer[])`,
             [
               insertItems.map((x) => x.entity_id),
