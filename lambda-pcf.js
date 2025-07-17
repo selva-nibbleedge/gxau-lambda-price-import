@@ -251,7 +251,7 @@ const processPcf = async (records, doc, uploadedFile, db) => {
                   AND csfoc.component_type = 'component.info-list-card'
                   AND (ilc.heading = 'Coin Entitlement' OR ilc.internal_id = 'coin-entitlement')
                 LIMIT 1
-              ) as infoCard,
+              ) as infocard,
               (
                 SELECT json_build_object(
                   'id', csfo.id,
@@ -263,7 +263,7 @@ const processPcf = async (records, doc, uploadedFile, db) => {
                   AND pc.component_type = 'section.fund-overview' 
                   AND pc.field = 'fundOverview'
                 LIMIT 1
-              ) as fundOverview
+              ) as fundoverview
             FROM products p
             WHERE LOWER(p.ticker) = LOWER($1)
             ORDER BY p.id;`,
@@ -322,7 +322,7 @@ const processPcf = async (records, doc, uploadedFile, db) => {
             `INSERT INTO components_section_fund_overviews_cmps (entity_id, component_type, field, cmp_id, "order")
             SELECT * FROM UNNEST($1::integer[], $2::text[], $3::text[], $4::integer[], $5::integer[])`,
             [
-              missingInfoCard.map((x) => x.infocard.id),
+              missingInfoCard.map((x) => x.fundoverview.id),
               missingInfoCard.map(() => "component.info-list-card"),
               missingInfoCard.map(() => "otherInfoList"),
               inserted.rows.map((x) => x.id),
@@ -368,6 +368,12 @@ const processPcf = async (records, doc, uploadedFile, db) => {
                 (x) => x.label === "PCF"
               );
               if (pcf) {
+                if (pcf.value_type !== "Link") {
+                  await db.query(
+                    `UPDATE components_component_info_list_items SET value_type = 'Link' WHERE id = $1`,
+                    [pcf.id]
+                  );
+                }
                 const existingLink = (
                   await db.query(
                     `SELECT * FROM components_component_info_list_items_cmps WHERE entity_id = $1 AND component_type = 'component.link' AND field = 'linkValue'`,
@@ -467,7 +473,7 @@ const processPcf = async (records, doc, uploadedFile, db) => {
         if (insertItems.length > 0) {
           const inserted = await db.query(
             `INSERT INTO components_component_info_list_items (label, value_type, text_value)
-            SELECT * FROM UNNEST($1::text[], $2::text[], $3::text[])`,
+            SELECT * FROM UNNEST($1::text[], $2::text[], $3::text[]) RETURNING *`,
             [
               insertItems.map((x) => x.label),
               insertItems.map(() => "Text"),
