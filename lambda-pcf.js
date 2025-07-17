@@ -364,7 +364,7 @@ const processPcf = async (records, doc, uploadedFile, db) => {
               }
 
               // update the pcf
-              const pcf = (row.infocard.info_list || []).find(
+              let pcf = (row.infocard.info_list || []).find(
                 (x) => x.label === "PCF"
               );
               if (pcf) {
@@ -374,6 +374,26 @@ const processPcf = async (records, doc, uploadedFile, db) => {
                     [pcf.id]
                   );
                 }
+              } else {
+                pcf = (
+                  await db.query(
+                    `INSERT INTO components_component_info_list_items (label, value_type, internal_id) VALUES ($1, $2, $3) RETURNING *`,
+                    ["PCF", "Link", "pcf"]
+                  )
+                ).rows[0];
+
+                // add the pcf to the info list card
+                await db.query(
+                  `INSERT INTO components_component_info_list_cards_cmps (entity_id, component_type, field, cmp_id) VALUES ($1, $2, $3, $4)`,
+                  [
+                    row.infocard.id,
+                    "component.info-list-item",
+                    "infoList",
+                    pcf.id,
+                  ]
+                );
+              }
+              if (pcf) {
                 const existingLink = (
                   await db.query(
                     `SELECT * FROM components_component_info_list_items_cmps WHERE entity_id = $1 AND component_type = 'component.link' AND field = 'linkValue'`,
@@ -399,6 +419,8 @@ const processPcf = async (records, doc, uploadedFile, db) => {
                     [pcf.id, "component.link", "linkValue", link.id]
                   );
                 }
+              } else {
+                throw new Error("Failed to create pcf");
               }
             }
           } else if (ticker.toLowerCase() === "eeth") {
@@ -430,7 +452,7 @@ const processPcf = async (records, doc, uploadedFile, db) => {
               }
 
               // update the pcf
-              const pcf = (row.infocard.info_list || []).find(
+              let pcf = (row.infocard.info_list || []).find(
                 (x) => x.label === "PCF"
               );
               if (pcf) {
@@ -440,6 +462,26 @@ const processPcf = async (records, doc, uploadedFile, db) => {
                     [pcf.id]
                   );
                 }
+              } else {
+                pcf = (
+                  await db.query(
+                    `INSERT INTO components_component_info_list_items (label, value_type, internal_id) VALUES ($1, $2, $3) RETURNING *`,
+                    ["PCF", "Link", "pcf"]
+                  )
+                ).rows[0];
+
+                // add the pcf to the info list card
+                await db.query(
+                  `INSERT INTO components_component_info_list_cards_cmps (entity_id, component_type, field, cmp_id) VALUES ($1, $2, $3, $4)`,
+                  [
+                    row.infocard.id,
+                    "component.info-list-item",
+                    "infoList",
+                    pcf.id,
+                  ]
+                );
+              }
+              if (pcf) {
                 const existingLink = (
                   await db.query(
                     `SELECT * FROM components_component_info_list_items_cmps WHERE entity_id = $1 AND component_type = 'component.link' AND field = 'linkValue'`,
@@ -465,6 +507,8 @@ const processPcf = async (records, doc, uploadedFile, db) => {
                     [pcf.id, "component.link", "linkValue", link.id]
                   );
                 }
+              } else {
+                throw new Error("Failed to create pcf");
               }
             }
           }
