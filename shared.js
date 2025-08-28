@@ -100,6 +100,7 @@ const FolderPath = {
   METAL: "gxaustralia/inbound/gxmetals/", // Gold bar lists
   MSAL: "gxaustralia/inbound/msal/", // Metal bar lists
   PCF: "gxaustralia/inbound/pcf/", // Portfolio composition files
+  YIELD: "gxaustralia/inbound/yield/", // Distribution yield data
 };
 
 // Utility functions for data processing
