@@ -218,7 +218,7 @@ const processYield = async (records, doc, db) => {
       const infoList = (row.funddistribution.info_list || []).map((x, i) => {
         return {
           ...x,
-          order: i,
+          order: i + 1,
         };
       });
       const yieldItems = infoList.filter((x) => x.label === "12-Month Yield");
