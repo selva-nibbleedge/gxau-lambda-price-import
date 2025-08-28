@@ -443,7 +443,10 @@ const readFilesFromS3 = async (prefix, db, processor, syncId, isLast) => {
 
     // Process latest folders (current and previous day)
     const latestFolder = Array.from(subFolders).pop();
-    const secondLatestFolder = Array.from(subFolders).slice(-2)[0];
+    const secondLatestFolder =
+      Array.from(subFolders).length >= 2
+        ? Array.from(subFolders).slice(-2)[0]
+        : null;
     const allFolders = [secondLatestFolder, latestFolder].filter(
       (x) => x !== undefined
     );
@@ -609,6 +612,8 @@ const processFolder = async (
           await processor(records, dataRecord, uploadedFile, db);
         } else if (type === "msal") {
           await processor(records, dataRecord, uploadedFile, db);
+        } else if (type === "yield") {
+          await processor(records, dataRecord, db);
         }
 
         // Rate limiting to avoid overwhelming the database

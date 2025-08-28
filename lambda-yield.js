@@ -3,6 +3,7 @@ const {
   createDbConnection,
   readFilesFromS3,
   parseAsDate,
+  getDateFromFileName,
 } = require("./shared");
 
 // S3 folder path for distribution yield data
@@ -21,15 +22,15 @@ const processYield = async (records, doc, db) => {
   try {
     await db.query("BEGIN");
     transaction = true;
-
+    const fileDate = getDateFromFileName(doc.file);
     const yieldRecords = [];
     yieldRecords.push(
       ...records
-        .filter((record) => record.Fund && record.Date)
+        .filter((record) => record["Fund"] && record["Date"])
         .map((record) => {
           return {
-            fund_id: record.Fund.trim().toUpperCase(),
-            date: parseAsDate(record.Date),
+            fund_id: record["Fund"].trim().toUpperCase(),
+            date: record["Date"] ? parseAsDate(record["Date"]) : fileDate,
             "12-Month Yield": record["12 Month Yield"],
             "12-Month Franking Level": record["12 Month Franking Level"],
           };
@@ -63,7 +64,7 @@ const processYield = async (records, doc, db) => {
               'label', ili.label,
               'value_type', ili.value_type,
               'text_value', ili.text_value,
-              'internal_id', ili.internal_id
+              'internal_id', ili.internal_id,
             ) ORDER BY ilcc.order), '[]'::json)
           ) AS funddistribution
           FROM products_cmps pc
@@ -143,9 +144,15 @@ const processYield = async (records, doc, db) => {
     if (missingDistribution.length > 0) {
       const dates = missingDistribution.map((item) => {
         const yieldRecord = yieldRecords.find(
-          (x) => x.fund_id === item.product_id
+          (x) => x.fund_id === item.ticker.toUpperCase().trim()
         );
-        return yieldRecord ? parseAsDate(yieldRecord.date) : null;
+        return yieldRecord
+          ? new Date(yieldRecord.date).toLocaleDateString("en-AU", {
+              day: "numeric",
+              month: "short",
+              year: "numeric",
+            })
+          : null;
       });
 
       const inserted = await db.query(
@@ -166,9 +173,15 @@ const processYield = async (records, doc, db) => {
     const updatedDistribution = distribution.filter((x) => x.funddistribution);
     const updatedData = updatedDistribution.map((x) => {
       const yieldRecord = yieldRecords.find(
-        (record) => record.fund_id === x.product_id
+        (record) => record.fund_id === x.ticker.toUpperCase().trim()
       );
-      const date = yieldRecord ? parseAsDate(yieldRecord.date) : null;
+      const date = yieldRecord
+        ? new Date(yieldRecord.date).toLocaleDateString("en-AU", {
+            day: "numeric",
+            month: "short",
+            year: "numeric",
+          })
+        : null;
       return {
         id: x.funddistribution.id,
         date: date,
@@ -194,25 +207,36 @@ const processYield = async (records, doc, db) => {
     const updateItems = [];
 
     for (const row of distribution) {
+      console.log("row", row);
       const yieldRecord = yieldRecords.find(
-        (record) => record.fund_id === row.product_id
+        (record) => record.fund_id === row.ticker.toUpperCase().trim()
       );
       if (!yieldRecord) {
         continue;
       }
 
-      const yieldItems = (row.funddistribution.info_list || []).filter(
-        (x) => x.label === "12-Month Yield"
-      );
-      const frankingItems = (row.funddistribution.info_list || []).filter(
+      const infoList = (row.funddistribution.info_list || []).map((x, i) => {
+        return {
+          ...x,
+          order: i,
+        };
+      });
+      const yieldItems = infoList.filter((x) => x.label === "12-Month Yield");
+      const frankingItems = infoList.filter(
         (x) => x.label === "12-Month Franking Level"
       );
+      const otherItems = infoList.filter(
+        (x) =>
+          x.label !== "12-Month Yield" && x.label !== "12-Month Franking Level"
+      );
+
+      const newItems = [];
 
       if (yieldItems.length === 0) {
-        insertItems.push({
+        newItems.push({
           label: "12-Month Yield",
           valueType: "Text",
-          textValue: yieldRecord["12-Month Yield"],
+          textValue: yieldRecord["12-Month Yield"] ?? "N/A",
           internalId: "12-month-yield",
           entityId: row.funddistribution.id,
           order: 1,
@@ -222,17 +246,18 @@ const processYield = async (records, doc, db) => {
           ...yieldItems.map((x) => {
             return {
               id: x.id,
-              textValue: yieldRecord["12-Month Yield"],
+              textValue: yieldRecord["12-Month Yield"] ?? "N/A",
+              order: x.order,
             };
           })
         );
       }
 
       if (frankingItems.length === 0) {
-        insertItems.push({
+        newItems.push({
           label: "12-Month Franking Level",
           valueType: "Text",
-          textValue: yieldRecord["12-Month Franking Level"],
+          textValue: yieldRecord["12-Month Franking Level"] ?? "N/A",
           internalId: "12-month-franking-level",
           entityId: row.funddistribution.id,
           order: 2,
@@ -242,10 +267,25 @@ const processYield = async (records, doc, db) => {
           ...frankingItems.map((x) => {
             return {
               id: x.id,
-              textValue: yieldRecord["12-Month Franking Level"],
+              textValue: yieldRecord["12-Month Franking Level"] ?? "N/A",
+              order: x.order,
             };
           })
         );
+      }
+
+      if (newItems.length > 0) {
+        insertItems.push(...newItems);
+        if (otherItems.length > 0) {
+          updateItems.push(
+            ...otherItems.map((x) => {
+              return {
+                id: x.id,
+                order: x.order + newItems.length,
+              };
+            })
+          );
+        }
       }
     }
     console.log("insertItems", insertItems);
@@ -280,15 +320,33 @@ const processYield = async (records, doc, db) => {
     }
 
     if (updateItems.length > 0) {
-      await db.query(
-        `UPDATE components_component_info_list_items SET text_value = new_values.text_value
-        FROM (
-          SELECT UNNEST($1::integer[]) AS id, UNNEST($2::text[]) AS text_value
-        ) AS new_values
-        WHERE components_component_info_list_items.id = new_values.id
-      `,
-        [updateItems.map((x) => x.id), updateItems.map((x) => x.textValue)]
-      );
+      // Update text values for items that have textValue
+      const itemsWithTextValue = updateItems.filter(x => x.textValue !== undefined);
+      if (itemsWithTextValue.length > 0) {
+        await db.query(
+          `UPDATE components_component_info_list_items SET text_value = new_values.text_value
+          FROM (
+            SELECT UNNEST($1::integer[]) AS id, UNNEST($2::text[]) AS text_value
+          ) AS new_values
+          WHERE components_component_info_list_items.id = new_values.id
+        `,
+          [itemsWithTextValue.map((x) => x.id), itemsWithTextValue.map((x) => x.textValue)]
+        );
+      }
+
+      // Update the order of the info list items that have order
+      const itemsWithOrder = updateItems.filter(x => x.order !== undefined);
+      if (itemsWithOrder.length > 0) {
+        await db.query(
+          `UPDATE components_component_fund_distributions_cmps SET "order" = new_order.order
+          FROM (
+            SELECT UNNEST($1::integer[]) AS cmp_id, UNNEST($2::integer[]) AS order
+          ) AS new_order
+          WHERE components_component_fund_distributions_cmps.cmp_id = new_order.cmp_id
+        `,
+          [itemsWithOrder.map((x) => x.id), itemsWithOrder.map((x) => x.order)]
+        );
+      }
     }
 
     await db.query(
