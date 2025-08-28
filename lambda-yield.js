@@ -64,7 +64,7 @@ const processYield = async (records, doc, db) => {
               'label', ili.label,
               'value_type', ili.value_type,
               'text_value', ili.text_value,
-              'internal_id', ili.internal_id,
+              'internal_id', ili.internal_id
             ) ORDER BY ilcc.order), '[]'::json)
           ) AS funddistribution
           FROM products_cmps pc
@@ -321,7 +321,9 @@ const processYield = async (records, doc, db) => {
 
     if (updateItems.length > 0) {
       // Update text values for items that have textValue
-      const itemsWithTextValue = updateItems.filter(x => x.textValue !== undefined);
+      const itemsWithTextValue = updateItems.filter(
+        (x) => x.textValue !== undefined
+      );
       if (itemsWithTextValue.length > 0) {
         await db.query(
           `UPDATE components_component_info_list_items SET text_value = new_values.text_value
@@ -330,12 +332,15 @@ const processYield = async (records, doc, db) => {
           ) AS new_values
           WHERE components_component_info_list_items.id = new_values.id
         `,
-          [itemsWithTextValue.map((x) => x.id), itemsWithTextValue.map((x) => x.textValue)]
+          [
+            itemsWithTextValue.map((x) => x.id),
+            itemsWithTextValue.map((x) => x.textValue),
+          ]
         );
       }
 
       // Update the order of the info list items that have order
-      const itemsWithOrder = updateItems.filter(x => x.order !== undefined);
+      const itemsWithOrder = updateItems.filter((x) => x.order !== undefined);
       if (itemsWithOrder.length > 0) {
         await db.query(
           `UPDATE components_component_fund_distributions_cmps SET "order" = new_order.order
