@@ -200,9 +200,7 @@ const processLeverage = async (records, doc, db) => {
           (parseFloat(record.exposure) * 100).toFixed(2) + "%";
 
         const existingItem = row.infocard?.info_list?.find(
-          (x) =>
-            x.label === "Current Portfolio Exposure" ||
-            x.internalId === "current-portfolio-exposure"
+          (x) => x.internal_id === "current-portfolio-exposure"
         );
 
         if (existingItem) {
