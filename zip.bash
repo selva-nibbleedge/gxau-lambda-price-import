@@ -13,7 +13,7 @@ echo "📦 Installing dependencies..."
 npm install --production
 
 # Function configurations
-declare -a functions=("metrics" "distribution" "fund" "performance" "leverage" "metal" "msal" "pcf" "nav-history", "yield")
+declare -a functions=("metrics" "distribution" "fund" "performance" "leverage" "metal" "msal" "pcf" "nav-history" "yield")
 
 echo "📋 Creating packages for ${#functions[@]} functions..."
 
@@ -28,6 +28,7 @@ for func in "${functions[@]}"; do
   cp -r ../node_modules .
   cp ../package.json .
   cp ../../shared.js .
+  cp ../../secrets-helper.js .
   cp ../../lambda-$func.js index.js
   
   # Create zip file

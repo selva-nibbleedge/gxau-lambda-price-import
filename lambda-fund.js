@@ -171,7 +171,7 @@ const processFund = async (records, doc, db) => {
  * Establishes database connection and processes fund data
  */
 exports.handler = async (event) => {
-  const pool = getDbPool();
+  const pool = await getDbPool();
   let client;
 
   try {

@@ -396,7 +396,7 @@ const processYield = async (records, doc, db) => {
  * Establishes database connection and processes metrics data
  */
 exports.handler = async (event) => {
-  const pool = getDbPool();
+  const pool = await getDbPool();
   let client;
 
   try {

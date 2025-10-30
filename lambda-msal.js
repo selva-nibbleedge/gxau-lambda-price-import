@@ -198,7 +198,7 @@ const processMsal = async (records, doc, uploadedFile, db) => {
  * Establishes database connection and processes MSAL data
  */
 exports.handler = async (event) => {
-  const pool = getDbPool();
+  const pool = await getDbPool();
   let client;
 
   try {

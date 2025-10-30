@@ -22,38 +22,59 @@ const { Pool } = require("pg");
 const { parse } = require("csv-parse");
 const XLSX = require("xlsx");
 const { v4: uuidv4 } = require("uuid");
+const { loadSecrets } = require("./secrets-helper");
 
-// AWS S3 client for accessing price data bucket
-const s3Client = new AWS.S3({
-  region: process.env.AWS_PRICEDATA_REGION,
-  accessKeyId: process.env.AWS_PRICEDATA_ACCESS_KEY_ID,
-  secretAccessKey: process.env.AWS_PRICEDATA_SECRET_ACCESS_KEY,
-});
+// Global configuration loaded from Parameter Store
+let config;
 
-// AWS S3 client for uploading files to media bucket
-const mediaS3Client = new AWS.S3({
-  region: process.env.AWS_REGION,
-  accessKeyId: process.env.AWS_S3_ACCESS_KEY_ID,
-  secretAccessKey: process.env.AWS_S3_ACCESS_SECRET,
-});
+// AWS S3 clients - initialized after secrets are loaded
+let s3Client;
+let mediaS3Client;
 
 // PostgreSQL connection pool for database operations
 let pool;
 
 /**
- * Creates and returns a PostgreSQL connection pool
- * Uses environment variables for database configuration
+ * Initializes configuration from AWS Parameter Store
+ * Called once on Lambda cold start to minimize API calls
  */
-const getDbPool = () => {
+const initConfig = async () => {
+  if (!config) {
+    console.log("Loading secrets from Parameter Store...");
+    config = await loadSecrets();
+    console.log("Secrets loaded successfully");
+
+    // Initialize S3 clients with loaded credentials
+    s3Client = new AWS.S3({
+      region: config.aws.priceData.region,
+      accessKeyId: config.aws.priceData.accessKeyId,
+      secretAccessKey: config.aws.priceData.secretAccessKey,
+    });
+
+    mediaS3Client = new AWS.S3({
+      region: process.env.AWS_REGION,
+      accessKeyId: config.aws.s3.accessKeyId,
+      secretAccessKey: config.aws.s3.secretAccessKey,
+    });
+  }
+  return config;
+};
+
+/**
+ * Creates and returns a PostgreSQL connection pool
+ * Uses configuration from Parameter Store
+ */
+const getDbPool = async () => {
+  await initConfig();
+
   if (!pool) {
     pool = new Pool({
-      host: process.env.DB_HOST,
-      port: process.env.DB_PORT,
-      database: process.env.DB_NAME,
-      user: process.env.DB_USERNAME,
-      password: process.env.DB_PASSWORD,
-      ssl:
-        process.env.DB_SSL === "true" ? { rejectUnauthorized: false } : false,
+      host: config.db.host,
+      port: config.db.port,
+      database: config.db.database,
+      user: config.db.username,
+      password: config.db.password,
+      ssl: config.db.ssl === "true" ? { rejectUnauthorized: false } : false,
       max: 20, // Maximum number of connections in pool
       idleTimeoutMillis: 30000, // Close idle connections after 30 seconds
       connectionTimeoutMillis: 2000, // Timeout for new connections
@@ -173,9 +194,11 @@ const parseXLSX = async (buffer) => {
  * Returns the public URL of the uploaded file
  */
 const uploadFileToMedia = async (fileBuffer, fileName, mimeType) => {
+  await initConfig();
+
   try {
     const uploadParams = {
-      Bucket: process.env.AWS_BUCKET,
+      Bucket: config.aws.s3.bucket,
       Key: fileName,
       Body: fileBuffer,
       ContentType: mimeType,
@@ -183,10 +206,7 @@ const uploadFileToMedia = async (fileBuffer, fileName, mimeType) => {
     };
 
     await mediaS3Client.upload(uploadParams).promise();
-    const url = `${
-      process.env.AWS_S3_BASE_URL ||
-      "https://gx-dev-4xdg1uun.s3.ap-southeast-2.amazonaws.com"
-    }/${fileName}`;
+    const url = `${config.aws.s3.baseUrl}/${fileName}`;
     console.log(`File uploaded successfully: ${url}`);
     return url;
   } catch (error) {
@@ -300,6 +320,8 @@ const downloadCsv = async (path, doc, uploadToMedia = false) => {
  * Handles file listing, grouping, and processing logic
  */
 const readFilesFromS3 = async (prefix, db, processor, syncId, isLast) => {
+  await initConfig();
+
   try {
     console.log("Reading files from S3", syncId);
     const type = prefix.split("/").length >= 3 ? prefix.split("/")[2] : null;

@@ -44,7 +44,7 @@ const createDbConnection = (client) => {
 };
 
 exports.handler = async (event) => {
-  const pool = getDbPool();
+  const pool = await getDbPool();
   let client;
   let transaction;
 

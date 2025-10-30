@@ -255,7 +255,7 @@ const processNavHistory = async (records, doc, uploadedFile, db) => {
  * Establishes database connection and processes NAV history data
  */
 exports.handler = async (event) => {
-  const pool = getDbPool();
+  const pool = await getDbPool();
   let client;
 
   try {
